@@ -1,8 +1,7 @@
 // 设备管理控制台 — 非敏感配置(这些 ID 在 Flutter App 内已公开,可提交)
-// 多区域:东南亚(ap/Tokyo Gen2 tokyomig)/ 美洲(us/Ohio)/ 欧洲(eu/Paris)。
-// ap = Gen2 主环境（与 App amplifyOutputsTokyomig 对齐）；旧 Gen1 tokyo 已弃用。
+// 多区域:东南亚(ap/tokyomig Gen2)/ 美洲(us/ohiomig Gen2)/ 欧洲(eu/parismig Gen2)。
+// 三区均 Gen2 主环境（对齐 App）。
 // 登录页选区域 → 用对应区域的 Cognito/AppSync/S3/IoT/KVS 配置。凭证/KVS/IoT 全走裸 fetch + CryptoJS SigV4。
-// Ohio/Paris 仍 Gen1；浏览器 SRP 需无 client secret 的 app client。
 
 export const REGIONS = {
   ap: {
@@ -17,21 +16,24 @@ export const REGIONS = {
   },
   us: {
     code: 'us', label: '美洲', region: 'us-east-2',
-    userPoolId: 'us-east-2_xw0KXNJSX', userPoolClientId: '15d89djqur9500jdjt9m7ju2j8',
-    identityPoolId: 'us-east-2:254334b9-c534-4974-8126-8a52115acfa0',
-    appsync: 'https://hyyc4pqt5zhftaxg7su3mirkxm.appsync-api.us-east-2.amazonaws.com/graphql',
-    apiKey: 'da2-f6g7opuzyfazlihpyv6nzejn2e',
-    s3Bucket: 'anhaivisionwebsite-storage-77a56c21111855-ohio',
+    // Gen2 ohiomig（与 App amplify_outputs_ohiomig 对齐）；web client 供浏览器 SRP
+    userPoolId: 'us-east-2_xFUKDgngX', userPoolClientId: '3p6rpi0orauke1dt2rq458d5f3',
+    identityPoolId: 'us-east-2:7f012167-af4d-4672-8e1b-6a2ae1f721fd',
+    appsync: 'https://5vbvp4pgjfganmmannlcjhvalu.appsync-api.us-east-2.amazonaws.com/graphql',
+    apiKey: 'da2-zvhe6bl65zg5petpledavay6xe',
+    s3Bucket: 'anhaivisionwebsite-storage-77a56c217de89-ohiomig',
+    // 默认媒体桶=ohiomig；历史 Gen1 ohio URL 靠 Cognito OhiomigReadDeviceUploadBuckets 跨桶预签名
     iotEndpoint: 'atwwuuu2m6zxs-ats.iot.us-east-2.amazonaws.com',
     kvsRegion: 'us-east-2',
   },
   eu: {
     code: 'eu', label: '欧洲', region: 'eu-west-3',
-    userPoolId: 'eu-west-3_EBHsEh1as', userPoolClientId: 'htggrh7j4nt248btni5bf2ghr',
-    identityPoolId: 'eu-west-3:a6c7537e-e3c4-4fc9-948a-cae2560df971',
-    appsync: 'https://ehyxqkbrzzan7o2fz5mhhstzqq.appsync-api.eu-west-3.amazonaws.com/graphql',
-    apiKey: 'da2-cep3asdgp5gopnr4qizhnxon4i',
-    s3Bucket: 'anhaivisionwebsite-storage-77a56c2193636-paris',
+    // Gen2 parismig（与 App amplify_outputs_parismig 对齐）；web client 供浏览器 SRP
+    userPoolId: 'eu-west-3_Ulc0g38S1', userPoolClientId: '3jl9thaula30450urqcnovf6op',
+    identityPoolId: 'eu-west-3:1be777f9-e593-4390-8df7-73d047b96f4c',
+    appsync: 'https://yjtnmf5kf5dxrkzcfyykcpdcuu.appsync-api.eu-west-3.amazonaws.com/graphql',
+    apiKey: 'da2-k6qhtwrjcnhybm5vup4uiah5lm',
+    s3Bucket: 'anhaivisionwebsite-storage-77a56c21fa934-parismig',
     iotEndpoint: 'atwwuuu2m6zxs-ats.iot.eu-west-3.amazonaws.com',
     kvsRegion: 'eu-west-3',
   },
