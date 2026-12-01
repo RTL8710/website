@@ -184,6 +184,12 @@ function clearAdminDataCache() {
   state.agora = null;
   state.awsCost = null;
   state.diagLogs = state.diagLogsMeta = null;
+  // 授权批次按区隔离；切区不清理会把旧区缓存当成当前区空/错列表
+  state.licenseBatches = null;
+  state.licenseSelectedId = '';
+  state.licenseDevices = null;
+  state.licenseDevicesBusy = false;
+  state.licenseActivate = { deviceUid: '', code: '', busy: false };
   // keep logsSource
   state.q = '';
   state.deviceFilter = 'all';

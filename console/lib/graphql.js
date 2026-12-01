@@ -9,10 +9,15 @@ async function gql(query, variables) {
     body: JSON.stringify({ query, variables }),
   });
   const json = await res.json();
-  // Amplify 老数据常缺 createdAt/updatedAt：有 data 时降级告警，勿整表抛死
+  // Amplify 老数据常缺 createdAt/updatedAt：list 有 data 时降级告警，勿整表抛死。
+  // mutation 失败常是 { data:{ createX:null }, errors:[ConditionalCheckFailed…] }；
+  // 若仍当成功，管理台会 toast「已创建」而 Dynamo 无行。
   if (json.errors && json.errors.length) {
-    if (!json.data) throw new Error(json.errors.map((e) => e.message).join('; '));
-    console.warn('[graphql] partial errors', json.errors.map((e) => e.message).join('; '));
+    const msg = json.errors.map((e) => e.message).join('; ');
+    if (!json.data) throw new Error(msg);
+    const vals = Object.values(json.data);
+    if (vals.length && vals.every((v) => v == null)) throw new Error(msg);
+    console.warn('[graphql] partial errors', msg);
   }
   return json.data;
 }
@@ -777,7 +782,9 @@ const M_CREATE_LICENSE_BATCH = /* GraphQL */ `
 
 export async function createLicenseBatch(input) {
   const data = await gql(M_CREATE_LICENSE_BATCH, { input });
-  return data.createLicenseBatch;
+  const row = data && data.createLicenseBatch;
+  if (!row || !row.id) throw new Error('createLicenseBatch returned empty');
+  return row;
 }
 
 const M_UPDATE_LICENSE_BATCH = /* GraphQL */ `
@@ -790,7 +797,9 @@ const M_UPDATE_LICENSE_BATCH = /* GraphQL */ `
 
 export async function updateLicenseBatch(input) {
   const data = await gql(M_UPDATE_LICENSE_BATCH, { input });
-  return data.updateLicenseBatch;
+  const row = data && data.updateLicenseBatch;
+  if (!row || !row.id) throw new Error('updateLicenseBatch returned empty');
+  return row;
 }
 
 const Q_LIST_DEVICE_LICENSES = /* GraphQL */ `

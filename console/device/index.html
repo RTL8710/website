@@ -60,7 +60,7 @@
 <script>
 /* 云端 OTA（对齐 App CLOUD_ONLY v3）：AppSync 取最新包 → S3 预签名 → setRemoteOta；外网禁止 /upgrade 推包 */
 window.__OTA_REGION_FALLBACK = {
-  /* ap = Gen2 tokyomig 主环境；ohio/paris 仍 Gen1 */
+  /* ap/us/eu = Gen2 tokyomig / ohiomig / parismig */
   ap: { region:'ap-northeast-1', s3Bucket:'anhaivisionwebsite-storage-77a56c21009c2-tokyomig',
         appsyncEndpoint:'https://qbtq7qvhtbg2viv36ksueqdw24.appsync-api.ap-northeast-1.amazonaws.com/graphql',
         appsyncApiKey:'da2-acz2gm2ngjbzbm7cp6zhuolzmy' },
@@ -184,6 +184,91 @@ window.__presignOtaS3Get = function (rawKeyOrUrl, expiresSec) {
     return null;
   }
 };
+
+/* 外网日志工坊：列/下 S3 diagnostics（与管理台 public/diagnostics/ 同源；LAN 仍走设备 /log） */
+window.__listS3Prefix = async function (prefix, maxKeys) {
+  var C = window.CryptoJS;
+  var creds = window.__otaCredsBundle ? window.__otaCredsBundle() : {};
+  if (!C || !creds.accessKeyId || !creds.secretAccessKey) throw new Error('missing iot_creds/CryptoJS');
+  var bucket = creds.s3Bucket;
+  var region = creds.region || 'ap-northeast-1';
+  if (!bucket) throw new Error('missing s3Bucket');
+  var host = bucket + '.s3.' + region + '.amazonaws.com';
+  var enc = function (v) {
+    return encodeURIComponent(String(v)).replace(/[!'()*]/g, function (ch) {
+      return '%' + ch.charCodeAt(0).toString(16).toUpperCase();
+    });
+  };
+  var params = { 'list-type': '2', 'max-keys': String(Math.max(1, Math.min(Number(maxKeys) || 200, 1000))) };
+  if (prefix) params.prefix = prefix;
+  var qs = Object.keys(params).sort().map(function (k) { return enc(k) + '=' + enc(params[k]); }).join('&');
+  var hmac = function (key, data) { return C.HmacSHA256(data, key); };
+  var amz = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
+  var date = amz.slice(0, 8);
+  var scope = date + '/' + region + '/s3/aws4_request';
+  var headers = { host: host, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD', 'x-amz-date': amz };
+  if (creds.sessionToken) headers['x-amz-security-token'] = creds.sessionToken;
+  var signed = Object.keys(headers).sort();
+  var signedHeaders = signed.join(';');
+  var canonHeaders = signed.map(function (k) { return k + ':' + headers[k] + '\n'; }).join('');
+  var canon = 'GET\n/\n' + qs + '\n' + canonHeaders + '\n' + signedHeaders + '\nUNSIGNED-PAYLOAD';
+  var sts = 'AWS4-HMAC-SHA256\n' + amz + '\n' + scope + '\n' + C.SHA256(canon).toString(C.enc.Hex);
+  var kSigning = hmac(hmac(hmac(hmac('AWS4' + creds.secretAccessKey, date), region), 's3'), 'aws4_request');
+  var sig = hmac(kSigning, sts).toString(C.enc.Hex);
+  var auth = 'AWS4-HMAC-SHA256 Credential=' + creds.accessKeyId + '/' + scope + ', SignedHeaders=' + signedHeaders + ', Signature=' + sig;
+  var h = { Authorization: auth, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD', 'x-amz-date': amz };
+  if (creds.sessionToken) h['x-amz-security-token'] = creds.sessionToken;
+  var r = await fetch('https://' + host + '/?' + qs, { method: 'GET', headers: h });
+  var text = await r.text();
+  if (!r.ok) throw new Error('S3 List ' + r.status + ': ' + text.slice(0, 200));
+  var doc = new DOMParser().parseFromString(text, 'application/xml');
+  return Array.prototype.map.call(doc.querySelectorAll('Contents'), function (node) {
+    return {
+      key: (node.querySelector('Key') || {}).textContent || '',
+      size: Number((node.querySelector('Size') || {}).textContent || 0),
+      lastModified: (node.querySelector('LastModified') || {}).textContent || ''
+    };
+  }).filter(function (x) { return x.key && !/\/$/.test(x.key); });
+};
+window.__gunzipToText = async function (buf) {
+  var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (typeof DecompressionStream === 'function') {
+    var ds = new DecompressionStream('gzip');
+    var stream = new Blob([u8]).stream().pipeThrough(ds);
+    var ab = await new Response(stream).arrayBuffer();
+    return new TextDecoder('utf-8', { fatal: false }).decode(ab);
+  }
+  var mod = await import('../vendor/fflate.esm.js');
+  var out = mod.gunzipSync(u8);
+  return new TextDecoder('utf-8', { fatal: false }).decode(out);
+};
+window.__mapDiagS3ToLogRow = function (it, deviceId) {
+  var key = it.key || '';
+  var parts = key.split('/').filter(Boolean);
+  var file = parts[parts.length - 1] || 'console_systemd.out.gz';
+  var code = parts.length >= 2 ? parts[parts.length - 2] : '';
+  var mt = Date.parse(it.lastModified || '') || 0;
+  var stamp = '';
+  if (mt) {
+    var d = new Date(mt);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+  var name = (code ? ('ROBOT-' + code + '_') : '') + (stamp ? (stamp + '_') : '') + file;
+  return {
+    name: name,
+    size: it.size || 0,
+    mtime: mt ? Math.floor(mt / 1000) : 0,
+    level: 'INFO',
+    kind: 'cloud',
+    label: 'cloud · ' + (code || file),
+    current: false,
+    s3Key: key,
+    supportCode: code,
+    deviceId: deviceId || ''
+  };
+};
+
 window.__fetchLatestDeviceUpgrade = async function (deviceType) {
   var creds = window.__otaCredsBundle();
   if (!creds.appsyncEndpoint || !creds.appsyncApiKey) throw new Error('AppSync config missing');
@@ -10586,6 +10671,7 @@ window.__presignThumbUrl = function (raw) {
                   <span class="chip muted" x-text="formatLogSize(log.size)"></span>
                   <span class="chip muted" x-show="(log.kind||'')==='crash'">crash</span>
                   <span class="chip muted" x-show="(log.kind||'')==='sys'">sys</span>
+                  <span class="chip muted" x-show="(log.kind||'')==='cloud'">cloud</span>
                   <span class="chip muted" x-show="(log.kind||'')==='glog' || !log.kind">glog</span>
                 </div>
               </div>
@@ -10598,7 +10684,7 @@ window.__presignThumbUrl = function (raw) {
                 <button type="button" class="icon-btn" @click.stop="downloadLog(log.name)" :title="tIdx('lg_download')" aria-label="download">
                   <i class="fa-solid fa-download"></i>
                 </button>
-                <button type="button" class="icon-btn danger" @click.stop="clearLogs(log.name)" :title="tIdx('lg_delete')" aria-label="delete">
+                <button type="button" class="icon-btn danger" x-show="(log.kind||'')!=='cloud'" @click.stop="clearLogs(log.name)" :title="tIdx('lg_delete')" aria-label="delete">
                   <i class="fa-solid fa-trash-can"></i>
                 </button>
               </div>
@@ -14362,7 +14448,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     if (kind === 'sys' && !this.logShowSys && this.logLevelFilter !== 'ALL') return false;
                     // INFO 筛时仍保留 CRASH / 当前软链
                     if (this.logLevelFilter && this.logLevelFilter !== 'ALL') {
-                        if (kind === 'crash') return true;
+                        if (kind === 'crash' || kind === 'cloud') return true;
                         if (log.current) return true;
                         if ((log.level || 'OTHER') !== this.logLevelFilter) return false;
                     }
@@ -14656,6 +14742,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     if (pending || msg === 'accepted' || (okStatus && msg !== 'busy' && msg !== 'invalid params')) {
                         this.logUploadPhase = 'done';
                         this.logUploadMessage = this.tIdx('lg_upload_accepted');
+                        try { await this.fetchLogs(); } catch (e) {}
                     } else if (msg === 'busy') {
                         this.logUploadPhase = 'error';
                         this.logUploadMessage = this.tIdx('lg_upload_busy');
@@ -14680,12 +14767,55 @@ document.addEventListener('DOMContentLoaded', function() {
             },
             async fetchLogs() {
                 await this.initLogInformation();
-                // 外网门户无设备 /log 接口；硬刷新勿打 anhaishi 404
-                if (typeof window.isWanMediaMode === 'function' ? window.isWanMediaMode()
-                    : (typeof window.isCloudOtaMode === 'function' && window.isCloudOtaMode())) {
-                    this.logs = [];
-                    this.logContent = '';
-                    this.logActiveFile = '';
+                // 外网：列 S3 diagnostics（上传包）；局域网：设备 /log/log-list
+                const wan = (typeof window.isWanMediaMode === 'function') ? window.isWanMediaMode()
+                    : (typeof window.isCloudOtaMode === 'function' && window.isCloudOtaMode());
+                if (wan) {
+                    try {
+                        let deviceId = this.resolveDeviceUuidForLogUpload
+                            ? this.resolveDeviceUuidForLogUpload()
+                            : ((this.deviceGeneralInformation && this.deviceGeneralInformation.deviceUuid) || '');
+                        if (!deviceId) {
+                            try { await this.initDeviceGeneralInformation(); } catch (e) {}
+                            deviceId = this.resolveDeviceUuidForLogUpload
+                                ? this.resolveDeviceUuidForLogUpload()
+                                : ((this.deviceGeneralInformation && this.deviceGeneralInformation.deviceUuid) || '');
+                        }
+                        if (!deviceId) {
+                            try {
+                                deviceId = new URLSearchParams(location.search).get('deviceId')
+                                    || localStorage.getItem('lastDeviceUuid') || '';
+                            } catch (e) {}
+                        }
+                        if (!deviceId) {
+                            this.logs = [];
+                            this.logContent = '';
+                            this.logActiveFile = '';
+                            this.showAlert && this.showAlert('warning', 'Log', this.tIdx('lg_upload_no_uuid') || 'missing deviceId', 4000);
+                            return;
+                        }
+                        const kind = (this.deviceGeneralInformation && this.deviceGeneralInformation.deviceModelName)
+                            || 'smartRobot';
+                        const prefix = 'public/diagnostics/device/' + kind + '/' + deviceId + '/';
+                        let items = await window.__listS3Prefix(prefix, 200);
+                        // 兼容旧路径（无 deviceId 段）：再扫 kind 前缀后按 deviceId 过滤
+                        if (!items.length) {
+                            const broad = await window.__listS3Prefix('public/diagnostics/device/' + kind + '/', 400);
+                            items = broad.filter((it) => (it.key || '').indexOf('/' + deviceId + '/') >= 0);
+                        }
+                        items.sort(function (a, b) {
+                            return Date.parse(b.lastModified || 0) - Date.parse(a.lastModified || 0);
+                        });
+                        this.logs = items.map((it) => window.__mapDiagS3ToLogRow(it, deviceId));
+                        this.logContent = '';
+                        if (!this.logs.some((l) => l.name === this.logActiveFile)) this.logActiveFile = '';
+                    } catch (e) {
+                        console.error('fetchLogs WAN', e);
+                        this.logs = [];
+                        this.logContent = '';
+                        this.logActiveFile = '';
+                        this.showAlert && this.showAlert('danger', 'Log', 'Cloud log list failed: ' + e, 6000);
+                    }
                     return;
                 }
                 const dir = encodeURIComponent(this.logInformation.logDir || '');
@@ -14718,7 +14848,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         this.fetchLogs();
                     });
             },
-            viewLog(fileName) {
+            async viewLog(fileName) {
                 if (!fileName) return;
                 this.logActiveFile = fileName;
                 this.logFindIdx = -1;
@@ -14727,6 +14857,29 @@ document.addEventListener('DOMContentLoaded', function() {
                 this.logViewLoading = true;
                 this.logContent = '';
                 try { document.body.style.overflow = 'hidden'; } catch (e) {}
+                const row = (this.logs || []).find((l) => l.name === fileName);
+                if (row && row.kind === 'cloud' && row.s3Key) {
+                    try {
+                        const signed = window.__presignOtaS3Get(row.s3Key, 3600);
+                        if (!signed) throw new Error('presign failed');
+                        const res = await fetch(signed);
+                        if (!res.ok) throw new Error('GET ' + res.status);
+                        const buf = await res.arrayBuffer();
+                        let text = '';
+                        if (/\.gz$/i.test(row.s3Key) && !/\.tar\.gz$/i.test(row.s3Key)) {
+                            text = await window.__gunzipToText(buf);
+                        } else {
+                            text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(buf));
+                        }
+                        this.logContent = text;
+                    } catch (e) {
+                        console.error('viewLog cloud', e);
+                        this.logContent = 'Failed to load cloud log: ' + e;
+                    }
+                    this.logViewLoading = false;
+                    this.$nextTick(() => this.scrollLogEdge('bottom'));
+                    return;
+                }
                 const dir = encodeURIComponent(this.logInformation.logDir || '');
                 fetch(`/log/log-content?dir=${dir}&file=${encodeURIComponent(fileName)}`)
                     .then((response) => response.text())
@@ -14777,6 +14930,22 @@ document.addEventListener('DOMContentLoaded', function() {
                 box.scrollTop = (where === 'top') ? 0 : box.scrollHeight;
             },
             downloadLog(fileName) {
+                const row = (this.logs || []).find((l) => l.name === fileName);
+                if (row && row.kind === 'cloud' && row.s3Key) {
+                    const signed = window.__presignOtaS3Get(row.s3Key, 3600);
+                    if (!signed) {
+                        this.showAlert && this.showAlert('danger', 'Log', 'presign failed', 4000);
+                        return;
+                    }
+                    const a = document.createElement('a');
+                    a.href = signed;
+                    a.download = fileName || 'console_systemd.out.gz';
+                    a.rel = 'noopener';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    return;
+                }
                 const dir = encodeURIComponent(this.logInformation.logDir || '');
                 window.location.href = `/log/log-download?dir=${dir}&file=${encodeURIComponent(fileName)}`;
             },
