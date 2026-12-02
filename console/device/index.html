@@ -3397,6 +3397,94 @@ window.__presignThumbUrl = function (raw) {
         }
         .log-view-foot { display: none !important; }
 
+        /* 日志查看加载：对齐管理后台 ahs-load（双环轨道 + 核脉冲 + 进度条） */
+        .log-view-console,
+        #logViewConsole { position: relative; }
+        .log-view-loading {
+            position: absolute; inset: 0; z-index: 3;
+            display: flex; align-items: center; justify-content: center;
+            background:
+                radial-gradient(55% 45% at 50% 42%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+                linear-gradient(180deg, rgba(7,11,20,.94), rgba(7,11,20,.88));
+            backdrop-filter: blur(3px) saturate(1.1);
+            -webkit-backdrop-filter: blur(3px) saturate(1.1);
+        }
+        [data-theme="light"] .log-view-loading {
+            background:
+                radial-gradient(55% 45% at 50% 42%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%),
+                linear-gradient(180deg, rgba(15,23,42,.94), rgba(15,23,42,.88));
+        }
+        .log-view-console.is-loading { overflow: hidden !important; }
+        .ahs-load{
+            display:flex;flex-direction:column;align-items:center;justify-content:center;
+            gap:18px;padding:28px 16px;min-height:160px;position:relative;
+        }
+        .ahs-load-orb{
+            position:relative;width:64px;height:64px;
+            display:flex;align-items:center;justify-content:center;
+            filter:drop-shadow(0 0 18px color-mix(in srgb, var(--accent) 35%, transparent));
+        }
+        .ahs-load-ring{
+            position:absolute;inset:0;border-radius:50%;pointer-events:none;
+            border:1.5px solid color-mix(in srgb, var(--accent) 18%, transparent);
+        }
+        .ahs-load-ring--outer{
+            border-top-color:var(--accent);
+            border-right-color:color-mix(in srgb, var(--accent) 55%, #38bdf8);
+            border-bottom-color:transparent;
+            animation:ahsLoadSpin 1.15s cubic-bezier(.45,.05,.55,.95) infinite;
+        }
+        .ahs-load-ring--inner{
+            inset:11px;
+            border-color:rgba(56,189,248,.12);
+            border-left-color:#67e8f9;
+            border-bottom-color:rgba(103,232,249,.35);
+            border-top-color:transparent;
+            animation:ahsLoadSpin 1.75s linear infinite reverse;
+            opacity:.9;
+        }
+        .ahs-load-core{
+            width:10px;height:10px;border-radius:50%;z-index:1;
+            background:radial-gradient(circle at 35% 30%,#ecfeff,#5eead4 45%,var(--accent) 100%);
+            box-shadow:0 0 14px rgba(94,234,212,.85),0 0 28px color-mix(in srgb, var(--accent) 40%, transparent);
+            animation:ahsLoadPulse 1.55s ease-in-out infinite;
+        }
+        .ahs-load-sweep{
+            position:absolute;inset:-6px;border-radius:50%;pointer-events:none;
+            background:conic-gradient(from 200deg,transparent 0deg,transparent 240deg,color-mix(in srgb, var(--accent) 28%, transparent) 300deg,transparent 360deg);
+            animation:ahsLoadSpin 2.4s linear infinite;
+            mask-image:radial-gradient(circle,transparent 42%,#000 48%,#000 68%,transparent 72%);
+            -webkit-mask-image:radial-gradient(circle,transparent 42%,#000 48%,#000 68%,transparent 72%);
+            opacity:.75;
+        }
+        .ahs-load-copy{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+        .ahs-load-kicker{
+            font-size:10px;font-weight:800;letter-spacing:.18em;color:var(--accent);opacity:.85;
+        }
+        .ahs-load-label{
+            font-size:14px;font-weight:650;letter-spacing:.02em;color:var(--text-secondary, var(--text-muted));
+        }
+        .ahs-load-meter{
+            width:min(168px,42vw);height:2px;border-radius:999px;overflow:hidden;
+            background:rgba(255,255,255,.06);border:1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+        }
+        .ahs-load-meter i{
+            display:block;height:100%;width:36%;border-radius:inherit;
+            background:linear-gradient(90deg,transparent,var(--accent),color-mix(in srgb, var(--accent) 60%, #38bdf8),transparent);
+            animation:ahsLoadMeter 1.4s ease-in-out infinite;
+        }
+        @keyframes ahsLoadSpin{to{transform:rotate(360deg)}}
+        @keyframes ahsLoadPulse{
+            0%,100%{transform:scale(.88);opacity:.7}
+            50%{transform:scale(1.12);opacity:1}
+        }
+        @keyframes ahsLoadMeter{from{transform:translateX(-130%)}to{transform:translateX(290%)}}
+        @media (prefers-reduced-motion:reduce){
+            .ahs-load-ring,.ahs-load-sweep,.ahs-load-core,.ahs-load-meter i{animation:none!important}
+            .ahs-load-ring--outer{border-top-color:var(--accent);border-right-color:color-mix(in srgb, var(--accent) 55%, #38bdf8)}
+        }
+
+
 
         #debug .log-upload-modal,
         .dv-modal.log-upload-modal,
@@ -6736,7 +6824,26 @@ window.__presignThumbUrl = function (raw) {
                     #dashboard .dash-thumb-play i{width:32px;height:32px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45);backdrop-filter:blur(2px);padding-left:2px}
                     #dashboard .dash-thumbs-grid:hover .dash-thumb-play,#dashboard .dash-thumbs-grid:focus-visible .dash-thumb-play{opacity:1}
                     #dashboard .dash-thumb-ph{width:228px;height:136px;border-radius:12px;background:var(--video-bg,#0f172a);border:1px solid var(--border);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--text-muted);font-size:30px;cursor:pointer}
-                    #dashboard .dash-hero-uuid{font-size:11px;color:var(--text-muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin-top:3px;word-break:break-all}
+                    #dashboard .dash-hero-uuid{
+                        font-size:11px;color:var(--text-muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+                        margin-top:3px;word-break:break-all;
+                        display:inline-flex;align-items:center;gap:7px;max-width:100%;
+                        padding:3px 8px 3px 6px;margin-left:-6px;border-radius:8px;
+                        cursor:pointer;user-select:none;
+                        border:1px solid transparent;
+                        transition:color .15s,background .15s,border-color .15s;
+                    }
+                    #dashboard .dash-hero-uuid:hover,#dashboard .dash-hero-uuid:focus-visible{
+                        color:var(--accent);
+                        background:color-mix(in srgb, var(--accent) 12%, transparent);
+                        border-color:color-mix(in srgb, var(--accent) 28%, transparent);
+                        outline:none;
+                    }
+                    #dashboard .dash-hero-uuid .copy-ico{font-size:10px;opacity:.4;flex-shrink:0}
+                    #dashboard .dash-hero-uuid:hover .copy-ico,#dashboard .dash-hero-uuid.copied .copy-ico{opacity:1;color:var(--accent)}
+                    #dashboard .dash-hero-uuid.copied{color:var(--accent)}
+                    .uuid-copy-group .btn{min-width:42px}
+                    .uuid-copy-group .btn .fa-check{color:var(--accent)}
                     #dashboard .dash-kpi,#dashboard .dash-grid .card{cursor:pointer}
                     #dashboard .dash-grid .card{transition:transform .15s,border-color .15s}
                     #dashboard .dash-grid .card:hover{transform:translateY(-2px);border-color:var(--accent)}
@@ -6775,7 +6882,17 @@ window.__presignThumbUrl = function (raw) {
                                     <div class="dash-thumb-ph" x-show="!dashThumbSlotCount()" onclick="dashGo('home')" :title="tIdx('dash_open_live')" role="button" tabindex="0"><i class="fa-solid fa-camera"></i></div>
                                     <div style="flex:1;min-width:0">
                                         <div class="dash-hero-name" x-text="deviceGeneralInformation.deviceName || '-'"></div>
-                                        <div class="dash-hero-uuid" x-text="deviceGeneralInformation.deviceUuid || '-'"></div>
+                                        <div class="dash-hero-uuid"
+                                             :class="uuidCopyFlash==='dash' && 'copied'"
+                                             role="button" tabindex="0"
+                                             :title="(deviceGeneralInformation.deviceUuid ? tIdx('uuid_copy_hint') : '')"
+                                             :aria-label="tIdx('uuid_copy_hint')"
+                                             @click.stop="copyDeviceUuid('dash')"
+                                             @keydown.enter.prevent="copyDeviceUuid('dash')"
+                                             @keydown.space.prevent="copyDeviceUuid('dash')">
+                                            <span x-text="deviceGeneralInformation.deviceUuid || '-'"></span>
+                                            <i class="fa-solid copy-ico" :class="uuidCopyFlash==='dash' ? 'fa-check' : 'fa-copy'" aria-hidden="true"></i>
+                                        </div>
                                         <div class="dash-hero-sub">
                                             <span x-text="deviceGeneralInformation.deviceModelName || '-'"></span>
                                             <span class="mx-1">·</span><span data-i18n="dash_version">Version</span>
@@ -8970,11 +9087,20 @@ window.__presignThumbUrl = function (raw) {
                                                         <span data-i18n="pv_generate">Generate</span>
                                                     </button>
                                                 </label>
-                                                <input
-                                                        id="aws_iot_provisioning_parameter_serial_number_value"
-                                                        class="form-control"
-                                                        x-model="provisioningService.aws_iot_provisioning_parameter_serial_number_value"
-                                                />
+                                                <div class="input-group uuid-copy-group">
+                                                    <input
+                                                            id="aws_iot_provisioning_parameter_serial_number_value"
+                                                            class="form-control font-monospace"
+                                                            x-model="provisioningService.aws_iot_provisioning_parameter_serial_number_value"
+                                                    />
+                                                    <button type="button" class="btn btn-outline-secondary"
+                                                            :disabled="!(provisioningService.aws_iot_provisioning_parameter_serial_number_value || '').trim()"
+                                                            :title="tIdx('uuid_copy_hint')"
+                                                            :aria-label="tIdx('uuid_copy_hint')"
+                                                            @click="copyUuidText(provisioningService.aws_iot_provisioning_parameter_serial_number_value, 'serial')">
+                                                        <i class="fa-solid" :class="uuidCopyFlash==='serial' ? 'fa-check' : 'fa-copy'"></i>
+                                                    </button>
+                                                </div>
 
                                             </div>
 
@@ -9178,13 +9304,21 @@ window.__presignThumbUrl = function (raw) {
                                         <div class="mb-4 row">
                                             <div class="col-12 col-md-6">
                                                 <label for="aws_iot_identifier" class="col-form-label col-12 col-md-6" data-i18n="pv_iot_identifier">Identifier</label>
-                                                <input
-                                                        id="aws_iot_identifier"
-                                                        class="form-control"
-                                                        x-model="provisioningService.aws_iot_identifier"
-                                                        @change="updateIotServer"
-
-                                                />
+                                                <div class="input-group uuid-copy-group">
+                                                    <input
+                                                            id="aws_iot_identifier"
+                                                            class="form-control font-monospace"
+                                                            x-model="provisioningService.aws_iot_identifier"
+                                                            @change="updateIotServer"
+                                                    />
+                                                    <button type="button" class="btn btn-outline-secondary"
+                                                            :disabled="!(provisioningService.aws_iot_identifier || '').trim()"
+                                                            :title="tIdx('uuid_copy_hint')"
+                                                            :aria-label="tIdx('uuid_copy_hint')"
+                                                            @click="copyUuidText(provisioningService.aws_iot_identifier, 'iotid')">
+                                                        <i class="fa-solid" :class="uuidCopyFlash==='iotid' ? 'fa-check' : 'fa-copy'"></i>
+                                                    </button>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>
@@ -10734,12 +10868,28 @@ window.__presignThumbUrl = function (raw) {
         </button>
       </div>
     </div>
-    <div class="log-view-meta" x-show="logFindQ || logViewLoading">
-      <span x-show="logFindQ" x-text="tIdx('lg_find_match') + ': ' + logFindMatchCount"></span>
-      <span class="ms-auto" x-show="logViewLoading" data-i18n="lg_view_loading">Loading…</span>
+    <div class="log-view-meta" x-show="logFindQ && !logViewLoading">
+      <span x-text="tIdx('lg_find_match') + ': ' + logFindMatchCount"></span>
     </div>
-    <div class="log-view-console" id="logViewConsole" x-ref="logContentBox">
-      <pre x-html="renderedLogHtml"></pre>
+    <div class="log-view-console" id="logViewConsole" x-ref="logContentBox"
+         :class="logViewLoading && 'is-loading'">
+      <div class="log-view-loading" x-cloak x-show="logViewLoading"
+           role="status" aria-busy="true" :aria-label="tIdx('lg_view_loading')">
+        <div class="ahs-load">
+          <div class="ahs-load-orb" aria-hidden="true">
+            <span class="ahs-load-ring ahs-load-ring--outer"></span>
+            <span class="ahs-load-ring ahs-load-ring--inner"></span>
+            <span class="ahs-load-core"></span>
+            <span class="ahs-load-sweep"></span>
+          </div>
+          <div class="ahs-load-copy">
+            <div class="ahs-load-kicker">SYNC</div>
+            <div class="ahs-load-label" x-text="tIdx('lg_view_loading')"></div>
+          </div>
+          <div class="ahs-load-meter" aria-hidden="true"><i></i></div>
+        </div>
+      </div>
+      <pre x-show="!logViewLoading" x-html="renderedLogHtml"></pre>
     </div>
   </div>
 </div>
@@ -11839,14 +11989,14 @@ const I18N_INDEX = {
     lg_no_files:'No log files', lg_hits:'Hits', lg_hits_clear:'Clear hits',
     lg_sessions:'Sessions', lg_live:'Live', lg_upload:'Upload', lg_empty_hint:'Select a session to view',
     lg_to_head:'Top', lg_to_tail:'End', lg_find_prev:'Previous', lg_find_next:'Next',
-    lg_find_match:'Matches', lg_view_hint:'Scroll inside dialog · Esc closes', lg_view_loading:'Loading…', lg_view_refresh:'Refresh log', lg_copy_view:'Copy view', lg_copy_view_ok:'Copied', lg_copy_view_fail:'Copy failed', lg_copy_view_empty:'No log to copy',
+    lg_find_match:'Matches', lg_view_hint:'Scroll inside dialog · Esc closes', lg_view_loading:'Fetching log…', lg_view_refresh:'Refresh log', lg_copy_view:'Copy view', lg_copy_view_ok:'Copied', lg_copy_view_fail:'Copy failed', lg_copy_view_empty:'No log to copy',
     lg_upload_title:'Upload logs to cloud', lg_upload_confirm_sub:'Package console logs and send to cloud diagnostics. You can cancel anytime before or during the request.',
     lg_upload_start:'Start upload', lg_upload_working:'Uploading…', lg_upload_working_sub:'Device is packing and accepting the upload job.',
     lg_upload_ok:'Upload accepted', lg_upload_ok_sub:'Keep this support code for follow-up.',
     lg_upload_fail:'Upload failed', lg_upload_fail_sub:'Could not start cloud upload.',
     lg_upload_accepted:'Job accepted on device', lg_upload_busy:'Another upload is in progress',
     lg_upload_target:'Target', lg_upload_target_val:'console_systemd.out → cloud',
-    lg_upload_path:'Object key', lg_upload_status:'Detail', lg_upload_uuid:'Device UUID', lg_upload_no_uuid:'Device UUID missing — open Device Info once, then retry.', lg_upload_code:'Support code', lg_upload_copy:'Copy', lg_upload_copied:'Copied',
+    lg_upload_path:'Object key', lg_upload_status:'Detail', lg_upload_uuid:'Device UUID', lg_upload_no_uuid:'Device UUID missing — open Device Info once, then retry.', lg_upload_code:'Support code', lg_upload_copy:'Copy', lg_upload_copied:'Copied', uuid_copy_hint:'Click to copy UUID', uuid_copied:'UUID copied', uuid_copy_fail:'Copy failed',
     ab_webserver:'Webserver', ab_root:'Root', ab_port:'Port',
     ab_https_port:'HTTPS Port', ab_log:'Log',
     ab_theme:'Theme Style', ab_language:'Language', ab_version:'Version',
@@ -12010,14 +12160,14 @@ const I18N_INDEX = {
     lg_no_files:'暂无日志文件', lg_hits:'命中', lg_hits_clear:'清空命中',
     lg_sessions:'会话', lg_live:'实时', lg_upload:'上传云端', lg_empty_hint:'选择左侧会话查看',
     lg_to_head:'到头', lg_to_tail:'到尾', lg_find_prev:'上一处', lg_find_next:'下一处',
-    lg_find_match:'命中', lg_view_hint:'仅弹框内滚动 · Esc 关闭', lg_view_loading:'加载中…', lg_view_refresh:'刷新日志', lg_copy_view:'复制当前视图', lg_copy_view_ok:'已复制', lg_copy_view_fail:'复制失败', lg_copy_view_empty:'暂无日志可复制',
+    lg_find_match:'命中', lg_view_hint:'仅弹框内滚动 · Esc 关闭', lg_view_loading:'正在拉取日志…', lg_view_refresh:'刷新日志', lg_copy_view:'复制当前视图', lg_copy_view_ok:'已复制', lg_copy_view_fail:'复制失败', lg_copy_view_empty:'暂无日志可复制',
     lg_upload_title:'上传日志到云端', lg_upload_confirm_sub:'打包控制台日志并上传到云端诊断。确认前或请求中均可取消。',
     lg_upload_start:'开始上传', lg_upload_working:'上传中…', lg_upload_working_sub:'设备正在打包并受理上传任务。',
     lg_upload_ok:'已受理上传', lg_upload_ok_sub:'请保存下方支持码，便于后续排查。',
     lg_upload_fail:'上传失败', lg_upload_fail_sub:'无法启动云端上传。',
     lg_upload_accepted:'设备已受理任务', lg_upload_busy:'已有上传任务进行中',
     lg_upload_target:'目标', lg_upload_target_val:'console_systemd.out → 云端',
-    lg_upload_path:'对象路径', lg_upload_status:'详情', lg_upload_uuid:'设备 UUID', lg_upload_no_uuid:'未获取到设备 UUID，请先打开「设备信息」拉取后再上传。', lg_upload_code:'支持码', lg_upload_copy:'复制', lg_upload_copied:'已复制',
+    lg_upload_path:'对象路径', lg_upload_status:'详情', lg_upload_uuid:'设备 UUID', lg_upload_no_uuid:'未获取到设备 UUID，请先打开「设备信息」拉取后再上传。', lg_upload_code:'支持码', lg_upload_copy:'复制', lg_upload_copied:'已复制', uuid_copy_hint:'点击复制 UUID', uuid_copied:'已复制 UUID', uuid_copy_fail:'复制失败',
     ab_webserver:'Web 服务器', ab_root:'根路径', ab_port:'端口',
     ab_https_port:'HTTPS 端口', ab_log:'日志',
     ab_theme:'主题样式', ab_language:'语言', ab_version:'版本',
@@ -12180,14 +12330,14 @@ const I18N_INDEX = {
     lg_no_files:'ログなし', lg_hits:'ヒット', lg_hits_clear:'クリア',
     lg_sessions:'セッション', lg_live:'Live', lg_upload:'アップロード', lg_empty_hint:'左のセッションを選択',
     lg_to_head:'先頭', lg_to_tail:'末尾', lg_find_prev:'前へ', lg_find_next:'次へ',
-    lg_find_match:'一致', lg_view_hint:'ダイアログ内でスクロール · Esc で閉じる', lg_view_loading:'読込中…', lg_view_refresh:'ログ更新', lg_copy_view:'表示をコピー', lg_copy_view_ok:'コピー済み', lg_copy_view_fail:'コピー失敗', lg_copy_view_empty:'コピーするログがありません',
+    lg_find_match:'一致', lg_view_hint:'ダイアログ内でスクロール · Esc で閉じる', lg_view_loading:'ログを取得中…', lg_view_refresh:'ログ更新', lg_copy_view:'表示をコピー', lg_copy_view_ok:'コピー済み', lg_copy_view_fail:'コピー失敗', lg_copy_view_empty:'コピーするログがありません',
     lg_upload_title:'ログをクラウドへ', lg_upload_confirm_sub:'コンソールログを打包して診断用クラウドへ送ります。キャンセルできます。',
     lg_upload_start:'アップロード開始', lg_upload_working:'アップロード中…', lg_upload_working_sub:'デバイスが打包・受付中です。',
     lg_upload_ok:'受付完了', lg_upload_ok_sub:'サポートコードを控えてください。',
     lg_upload_fail:'失敗', lg_upload_fail_sub:'クラウドアップロードを開始できません。',
     lg_upload_accepted:'デバイスが受付ました', lg_upload_busy:'別のアップロード実行中',
     lg_upload_target:'対象', lg_upload_target_val:'console_systemd.out → クラウド',
-    lg_upload_path:'パス', lg_upload_status:'詳細', lg_upload_uuid:'デバイス UUID', lg_upload_no_uuid:'デバイス UUID がありません。端末情報を取得してから再試行。', lg_upload_code:'サポートコード', lg_upload_copy:'コピー', lg_upload_copied:'コピー済み',
+    lg_upload_path:'パス', lg_upload_status:'詳細', lg_upload_uuid:'デバイス UUID', lg_upload_no_uuid:'デバイス UUID がありません。端末情報を取得してから再試行。', lg_upload_code:'サポートコード', lg_upload_copy:'コピー', lg_upload_copied:'コピー済み', uuid_copy_hint:'クリックで UUID をコピー', uuid_copied:'UUID をコピーしました', uuid_copy_fail:'コピー失敗',
     ab_webserver:'Webサーバー', ab_root:'ルート', ab_port:'ポート',
     ab_https_port:'HTTPSポート', ab_log:'ログ',
     ab_theme:'テーマスタイル', ab_language:'言語', ab_version:'バージョン',
@@ -12349,14 +12499,14 @@ const I18N_INDEX = {
     lg_no_files:'Keine Logs', lg_hits:'Treffer', lg_hits_clear:'Treffer leeren',
     lg_sessions:'Sitzungen', lg_live:'Live', lg_upload:'Hochladen', lg_empty_hint:'Sitzung links wählen',
     lg_to_head:'Anfang', lg_to_tail:'Ende', lg_find_prev:'Zurück', lg_find_next:'Weiter',
-    lg_find_match:'Treffer', lg_view_hint:'Nur im Dialog scrollen · Esc schließt', lg_view_loading:'Laden…', lg_view_refresh:'Log aktualisieren', lg_copy_view:'Ansicht kopieren', lg_copy_view_ok:'Kopiert', lg_copy_view_fail:'Kopieren fehlgeschlagen', lg_copy_view_empty:'Kein Log zum Kopieren',
+    lg_find_match:'Treffer', lg_view_hint:'Nur im Dialog scrollen · Esc schließt', lg_view_loading:'Log wird geladen…', lg_view_refresh:'Log aktualisieren', lg_copy_view:'Ansicht kopieren', lg_copy_view_ok:'Kopiert', lg_copy_view_fail:'Kopieren fehlgeschlagen', lg_copy_view_empty:'Kein Log zum Kopieren',
     lg_upload_title:'Logs in die Cloud', lg_upload_confirm_sub:'Konsolenlogs packen und zur Cloud-Diagnose senden. Abbrechen jederzeit möglich.',
     lg_upload_start:'Upload starten', lg_upload_working:'Wird hochgeladen…', lg_upload_working_sub:'Gerät packt und nimmt den Auftrag an.',
     lg_upload_ok:'Upload angenommen', lg_upload_ok_sub:'Support-Code bitte behalten.',
     lg_upload_fail:'Upload fehlgeschlagen', lg_upload_fail_sub:'Cloud-Upload konnte nicht starten.',
     lg_upload_accepted:'Auftrag vom Gerät angenommen', lg_upload_busy:'Ein Upload läuft bereits',
     lg_upload_target:'Ziel', lg_upload_target_val:'console_systemd.out → Cloud',
-    lg_upload_path:'Objektpfad', lg_upload_status:'Detail', lg_upload_uuid:'Geräte-UUID', lg_upload_no_uuid:'Geräte-UUID fehlt — Geräteinfo laden und erneut versuchen.', lg_upload_code:'Support-Code', lg_upload_copy:'Kopieren', lg_upload_copied:'Kopiert',
+    lg_upload_path:'Objektpfad', lg_upload_status:'Detail', lg_upload_uuid:'Geräte-UUID', lg_upload_no_uuid:'Geräte-UUID fehlt — Geräteinfo laden und erneut versuchen.', lg_upload_code:'Support-Code', lg_upload_copy:'Kopieren', lg_upload_copied:'Kopiert', uuid_copy_hint:'UUID zum Kopieren anklicken', uuid_copied:'UUID kopiert', uuid_copy_fail:'Kopieren fehlgeschlagen',
     ab_webserver:'Webserver', ab_root:'Stammverzeichnis', ab_port:'Port',
     ab_https_port:'HTTPS-Port', ab_log:'Protokoll',
     ab_theme:'Designstil', ab_language:'Sprache', ab_version:'Version',
@@ -12519,14 +12669,14 @@ const I18N_INDEX = {
     lg_no_files:'Aucun journal', lg_hits:'Résultats', lg_hits_clear:'Effacer résultats',
     lg_sessions:'Sessions', lg_live:'Live', lg_upload:'Téléverser', lg_empty_hint:'Choisir une session',
     lg_to_head:'Début', lg_to_tail:'Fin', lg_find_prev:'Préc.', lg_find_next:'Suiv.',
-    lg_find_match:'Occurrences', lg_view_hint:'Défiler dans la boîte · Esc ferme', lg_view_loading:'Chargement…', lg_view_refresh:'Rafraîchir le journal', lg_copy_view:'Copier la vue', lg_copy_view_ok:'Copié', lg_copy_view_fail:'Échec de la copie', lg_copy_view_empty:'Aucun journal à copier',
+    lg_find_match:'Occurrences', lg_view_hint:'Défiler dans la boîte · Esc ferme', lg_view_loading:'Récupération du journal…', lg_view_refresh:'Rafraîchir le journal', lg_copy_view:'Copier la vue', lg_copy_view_ok:'Copié', lg_copy_view_fail:'Échec de la copie', lg_copy_view_empty:'Aucun journal à copier',
     lg_upload_title:'Envoyer les journaux', lg_upload_confirm_sub:'Empaqueter les journaux console vers le cloud. Annulable à tout moment.',
     lg_upload_start:'Démarrer', lg_upload_working:'Envoi…', lg_upload_working_sub:'L\'appareil prépare et accepte la tâche.',
     lg_upload_ok:'Envoi accepté', lg_upload_ok_sub:'Conservez le code de support.',
     lg_upload_fail:'Échec', lg_upload_fail_sub:'Impossible de démarrer l\'envoi cloud.',
     lg_upload_accepted:'Tâche acceptée par l\'appareil', lg_upload_busy:'Un envoi est déjà en cours',
     lg_upload_target:'Cible', lg_upload_target_val:'console_systemd.out → cloud',
-    lg_upload_path:'Clé objet', lg_upload_status:'Détail', lg_upload_uuid:'UUID appareil', lg_upload_no_uuid:'UUID appareil manquant — ouvrez Infos appareil puis réessayez.', lg_upload_code:'Code support', lg_upload_copy:'Copier', lg_upload_copied:'Copié',
+    lg_upload_path:'Clé objet', lg_upload_status:'Détail', lg_upload_uuid:'UUID appareil', lg_upload_no_uuid:'UUID appareil manquant — ouvrez Infos appareil puis réessayez.', lg_upload_code:'Code support', lg_upload_copy:'Copier', lg_upload_copied:'Copié', uuid_copy_hint:'Cliquer pour copier l’UUID', uuid_copied:'UUID copié', uuid_copy_fail:'Échec de la copie',
     ab_webserver:'Serveur web', ab_root:'Racine', ab_port:'Port',
     ab_https_port:'Port HTTPS', ab_log:'Journal',
     ab_theme:'Style thème', ab_language:'Langue', ab_version:'Version',
@@ -12689,14 +12839,14 @@ const I18N_INDEX = {
     lg_no_files:'Sin registros', lg_hits:'Coincidencias', lg_hits_clear:'Limpiar coincidencias',
     lg_sessions:'Sesiones', lg_live:'En vivo', lg_upload:'Subir', lg_empty_hint:'Elige una sesión',
     lg_to_head:'Inicio', lg_to_tail:'Final', lg_find_prev:'Anterior', lg_find_next:'Siguiente',
-    lg_find_match:'Coincidencias', lg_view_hint:'Desplaza solo el diálogo · Esc cierra', lg_view_loading:'Cargando…', lg_view_refresh:'Actualizar log', lg_copy_view:'Copiar vista', lg_copy_view_ok:'Copiado', lg_copy_view_fail:'Error al copiar', lg_copy_view_empty:'No hay log para copiar',
+    lg_find_match:'Coincidencias', lg_view_hint:'Desplaza solo el diálogo · Esc cierra', lg_view_loading:'Obteniendo el log…', lg_view_refresh:'Actualizar log', lg_copy_view:'Copiar vista', lg_copy_view_ok:'Copiado', lg_copy_view_fail:'Error al copiar', lg_copy_view_empty:'No hay log para copiar',
     lg_upload_title:'Subir registros a la nube', lg_upload_confirm_sub:'Empaqueta los logs de consola y envíalos a diagnóstico. Puedes cancelar.',
     lg_upload_start:'Iniciar subida', lg_upload_working:'Subiendo…', lg_upload_working_sub:'El dispositivo empaqueta y acepta el trabajo.',
     lg_upload_ok:'Subida aceptada', lg_upload_ok_sub:'Guarda el código de soporte.',
     lg_upload_fail:'Error al subir', lg_upload_fail_sub:'No se pudo iniciar la subida.',
     lg_upload_accepted:'Trabajo aceptado en el dispositivo', lg_upload_busy:'Ya hay una subida en curso',
     lg_upload_target:'Destino', lg_upload_target_val:'console_systemd.out → nube',
-    lg_upload_path:'Ruta', lg_upload_status:'Detalle', lg_upload_uuid:'UUID del dispositivo', lg_upload_no_uuid:'Falta el UUID — abre Info del dispositivo y reintenta.', lg_upload_code:'Código de soporte', lg_upload_copy:'Copiar', lg_upload_copied:'Copiado',
+    lg_upload_path:'Ruta', lg_upload_status:'Detalle', lg_upload_uuid:'UUID del dispositivo', lg_upload_no_uuid:'Falta el UUID — abre Info del dispositivo y reintenta.', lg_upload_code:'Código de soporte', lg_upload_copy:'Copiar', lg_upload_copied:'Copiado', uuid_copy_hint:'Clic para copiar UUID', uuid_copied:'UUID copiado', uuid_copy_fail:'Error al copiar',
     ab_webserver:'Servidor web', ab_root:'Raíz', ab_port:'Puerto',
     ab_https_port:'Puerto HTTPS', ab_log:'Registro',
     ab_theme:'Estilo tema', ab_language:'Idioma', ab_version:'Versión',
@@ -13890,6 +14040,8 @@ document.addEventListener('DOMContentLoaded', function() {
             tlClickSecs: -1,             // 点击位置（当天秒），用于绿色标记
             recordListCollapsed: false,  // 右侧录像列表收起/展开
             reindexBusy: false,
+            uuidCopyFlash: '',
+            _uuidCopyFlashT: null,
             motionDetectionInformation:  {
                 "motionDetectionMode": 1,
                 "motionDetectionEnable": true,
@@ -18355,6 +18507,41 @@ async _execSystemServiceAction(action) {
                     cards.push({ n: i + 1, main: mains[i] || '', sub: subs[i] || '' });
                 }
                 return cards;
+            },
+            async copyUuidText(text, flashKey) {
+                const t = String(text || '').trim();
+                if (!t || t === '-') return;
+                const fallbackCopy = () => {
+                    const ta = document.createElement('textarea');
+                    ta.value = t;
+                    ta.setAttribute('readonly', '');
+                    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+                    document.body.appendChild(ta);
+                    ta.focus(); ta.select();
+                    const ok = document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    if (!ok) throw new Error('execCommand copy failed');
+                };
+                try {
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        try { await navigator.clipboard.writeText(t); }
+                        catch (e) { fallbackCopy(); }
+                    } else {
+                        fallbackCopy();
+                    }
+                    if (flashKey) {
+                        this.uuidCopyFlash = flashKey;
+                        if (this._uuidCopyFlashT) clearTimeout(this._uuidCopyFlashT);
+                        this._uuidCopyFlashT = setTimeout(() => { this.uuidCopyFlash = ''; }, 1400);
+                    }
+                } catch (e) {
+                    console.error('copyUuidText', e);
+                    this.showAlert('warning', 'Notice', tIdx('uuid_copy_fail') || 'Copy failed');
+                }
+            },
+            async copyDeviceUuid(flashKey) {
+                const id = (this.deviceGeneralInformation && this.deviceGeneralInformation.deviceUuid) || '';
+                await this.copyUuidText(id, flashKey || 'dash');
             },
             async copyRtspUrl(url, label) {
                 if (!url) return;
