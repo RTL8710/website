@@ -1,7 +1,7 @@
 // 登录 & 凭证 —— 移植 login_controller.dart 的 SRP 流程。
 // SRP 用 amazon-cognito-identity-js;临时 AWS 凭证(给 KVS 用)用 Cognito Identity Pool。
 import { COGNITO, DEPS } from '../config.js';
-import { resolveUserRow } from './graphql.js';
+import { resolveUserRow } from './graphql.js?v=20261202a';
 
 let _cognito = null;   // amazon-cognito-identity-js 模块
 let _pool = null;

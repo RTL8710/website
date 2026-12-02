@@ -15,7 +15,7 @@ import {
   isAwsCostRateLimitedError, AWS_COST_S3_CACHE_KEY,
   listAllLicenseBatches, createLicenseBatch, updateLicenseBatch,
   listDeviceLicensesByBatch, activateDeviceLicense,
-} from '../lib/graphql.js';
+} from '../lib/graphql.js?v=20261202a';
 import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object } from '../lib/sigv4.js';
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';

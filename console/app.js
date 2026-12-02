@@ -1,13 +1,13 @@
 // 控制台入口:路由 + 登录门禁 + 视图
-import { COGNITO, IOT_ENDPOINT, S3_BUCKET, APPSYNC, REGIONS, REGION_ORDER, getRegion, setRegion } from './config.js';
-import { signIn, restoreSession, signOut, resolvedCreds, warmupAuth } from './lib/auth.js';
-import { fetchMyDevices, fetchCloudRecordsPage } from './lib/graphql.js';
-import { getHlsUrl, playHls, destroyHls } from './lib/kvs-hls.js';
-import { downloadCloudClip, clipErrorMessage } from './lib/kvs-clip.js';
-import { sendCommand as iotSend, disconnect as iotDisconnect } from './lib/iot-rpc.js';
-import { presignS3Get } from './lib/sigv4.js';
-import { signS3MediaUrl } from './lib/s3-media.js';
-import { h, mount, icon, deviceCard, statusChip, loading, emptyState } from './lib/ui.js';
+import { COGNITO, IOT_ENDPOINT, S3_BUCKET, APPSYNC, REGIONS, REGION_ORDER, getRegion, setRegion } from './config.js?v=20261202a';
+import { signIn, restoreSession, signOut, resolvedCreds, warmupAuth } from './lib/auth.js?v=20261202a';
+import { fetchMyDevices, fetchCloudRecordsPage } from './lib/graphql.js?v=20261202a';
+import { getHlsUrl, playHls, destroyHls } from './lib/kvs-hls.js?v=20261202a';
+import { downloadCloudClip, clipErrorMessage } from './lib/kvs-clip.js?v=20261202a';
+import { sendCommand as iotSend, disconnect as iotDisconnect } from './lib/iot-rpc.js?v=20261202a';
+import { presignS3Get } from './lib/sigv4.js?v=20261202a';
+import { signS3MediaUrl } from './lib/s3-media.js?v=20261202a';
+import { h, mount, icon, deviceCard, statusChip, loading, emptyState } from './lib/ui.js?v=20261202a';
 
 const app = document.getElementById('app');
 const state = { session: null, devices: null, current: null, deviceFilter: 'all', enteringId: null, enterError: null };
