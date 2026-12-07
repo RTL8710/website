@@ -15,8 +15,20 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; min-height: 100%; }
+html {
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
 body {
+  margin: 0;
+  min-height: 100%;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
     "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -28,13 +40,15 @@ body {
 }
 
 a { color: inherit; text-decoration: none; }
-img { max-width: 100%; display: block; }
+img { max-width: 100%; height: auto; display: block; }
 
 .shell {
+  width: 100%;
   max-width: 480px;
   margin: 0 auto;
   min-height: 100vh;
   padding: 0 0 calc(24px + var(--safe-b));
+  overflow-x: hidden;
 }
 
 .topbar {
@@ -45,7 +59,7 @@ img { max-width: 100%; display: block; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 18px;
+  padding: 14px 16px;
   background: rgba(244, 247, 248, 0.88);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -55,8 +69,14 @@ img { max-width: 100%; display: block; }
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1;
   font-weight: 800;
   letter-spacing: 0.02em;
+}
+.brand > div:last-child {
+  min-width: 0;
+  overflow: hidden;
 }
 .brand-mark {
   width: 32px;
@@ -78,12 +98,19 @@ img { max-width: 100%; display: block; }
   letter-spacing: 0;
 }
 .top-link {
+  flex: none;
   font-size: 13px;
   font-weight: 650;
   color: var(--accent2);
+  white-space: nowrap;
 }
 
-.wrap { padding: 18px 16px 0; }
+.wrap {
+  padding: 18px 16px 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
 
 .hero, .card, .plan, .pay-box {
   background: var(--card);
@@ -109,14 +136,18 @@ img { max-width: 100%; display: block; }
 }
 h1 {
   margin: 0 0 8px;
-  font-size: 26px;
+  font-size: clamp(20px, 5.6vw, 26px);
   line-height: 1.25;
   letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .lead {
   margin: 0;
   color: var(--muted);
   font-size: 14px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .grid {
@@ -181,6 +212,7 @@ h1 {
   justify-content: space-between;
   gap: 10px;
 }
+.plan-head > div { min-width: 0; flex: 1; }
 .plan-name {
   margin: 0;
   font-size: 16px;
@@ -278,14 +310,25 @@ h1 {
 .row {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 12px;
   padding: 10px 0;
   border-bottom: 1px solid rgba(18, 50, 58, 0.06);
   font-size: 14px;
 }
 .row:last-child { border-bottom: 0; }
-.row .k { color: var(--muted); }
-.row .v { font-weight: 700; text-align: right; }
+.row .k {
+  flex: none;
+  color: var(--muted);
+}
+.row .v {
+  min-width: 0;
+  flex: 1;
+  font-weight: 700;
+  text-align: right;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .amount {
   margin: 8px 0 16px;
   padding: 14px;
