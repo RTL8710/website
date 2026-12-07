@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>确认支付 · 安海视云服务</title>
-  <link rel="stylesheet" href="./styles.css?v=20261207x" />
+  <link rel="stylesheet" href="./styles.css?v=20261207y" />
   <style>
     .device-pick { display: grid; gap: 8px; margin: 4px 0 12px; }
     .device-pick-label { font-size: 12px; color: var(--muted); margin: 0 0 2px; }
@@ -66,6 +66,10 @@
 
         <button type="button" class="btn btn-alipay btn-block" id="payBtn" disabled>支付宝支付</button>
         <p class="notice" id="payHint">正在准备…</p>
+        <p class="notice" id="payTip" style="margin-top:8px">
+          请用手机 <strong>Safari / Chrome</strong> 打开本页（不要用微信内置浏览器）。
+          若进入支付宝页后未自动打开 App，请点页面上的「打开支付宝APP付款」。
+        </p>
       </section>
 
       <footer class="footer">
@@ -217,14 +221,77 @@
       return checked ? checked.value : '';
     }
 
+    // 异步下单后再 submit 会丢掉「用户手势」，Safari/Chrome 常拦截唤起支付宝 App。
+    // 两步：① 创建订单 ② 用户再点一次「打开支付宝付款」同步提交表单。
+    let pendingPay = null;
+
+    function isWeChatBrowser() {
+      return /MicroMessenger/i.test(navigator.userAgent || '');
+    }
+
+    function buildAlipayForm(gateway, params) {
+      let action = gateway || 'https://openapi.alipay.com/gateway.do?charset=utf-8';
+      if (!/[?&]charset=/i.test(action)) {
+        action += (action.includes('?') ? '&' : '?') + 'charset=utf-8';
+      }
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = action;
+      form.acceptCharset = 'utf-8';
+      form.style.display = 'none';
+      Object.keys(params).forEach((k) => {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = k;
+        input.value = String(params[k] ?? '');
+        form.appendChild(input);
+      });
+      document.body.appendChild(form);
+      return form;
+    }
+
+    function submitPendingPay() {
+      if (!pendingPay) return false;
+      if (pendingPay.params && typeof pendingPay.params === 'object') {
+        buildAlipayForm(pendingPay.gateway, pendingPay.params).submit();
+        return true;
+      }
+      if (pendingPay.payUrl) {
+        location.href = pendingPay.payUrl;
+        return true;
+      }
+      return false;
+    }
+
     async function onPay() {
       const btn = el('payBtn');
       const hint = el('payHint');
+
+      // 第二步：用户手势内同步跳转支付宝
+      if (pendingPay) {
+        hint.textContent = '正在打开支付宝…';
+        btn.disabled = true;
+        if (!submitPendingPay()) {
+          hint.innerHTML = '<strong>跳转失败：</strong>支付参数无效，请刷新重试';
+          btn.disabled = false;
+          pendingPay = null;
+          btn.textContent = '支付宝支付';
+        }
+        return;
+      }
+
+      if (isWeChatBrowser()) {
+        hint.innerHTML =
+          '<strong>请用系统浏览器打开：</strong>微信内无法拉起支付宝。点右上角 ··· →「在浏览器中打开」，再用 Safari/Chrome 支付。';
+        return;
+      }
+
       btn.disabled = true;
       hint.textContent = '正在创建订单…';
       try {
         const deviceID = needDevice() ? selectedDeviceId() : '';
         if (needDevice() && !deviceID) throw new Error('请选择设备');
+        // 强制走自建域名回跳，避免 github.io 在部分浏览器唤起受限
         const returnUrl = new URL('./pay.html', location.href).href;
         const quitUrl = new URL('./plans.html', location.href).href;
         const created = await createWapOrder({
@@ -235,39 +302,24 @@
           quitUrl,
         });
         sessionStorage.setItem('ahs_wap_order', created.orderNo);
-        hint.textContent = '即将跳转支付宝…';
-        // 优先 DOM 表单 POST（payParams），避免 HTML 转义弄坏 return_url / sign。
-        // 旧缓存页若仍走 payUrl GET，后端已兼容返回。
-        const params = created.payParams;
-        if (params && typeof params === 'object') {
-          let gateway = created.gateway || 'https://openapi.alipay.com/gateway.do?charset=utf-8';
-          if (!/[?&]charset=/i.test(gateway)) {
-            gateway += (gateway.includes('?') ? '&' : '?') + 'charset=utf-8';
-          }
-          const form = document.createElement('form');
-          form.method = 'POST';
-          form.action = gateway;
-          form.acceptCharset = 'utf-8';
-          form.style.display = 'none';
-          Object.keys(params).forEach((k) => {
-            const input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = k;
-            input.value = String(params[k] ?? '');
-            form.appendChild(input);
-          });
-          document.body.appendChild(form);
-          form.submit();
-          return;
+        pendingPay = {
+          gateway: created.gateway,
+          params: created.payParams,
+          payUrl: created.payUrl,
+          orderNo: created.orderNo,
+        };
+        if (!pendingPay.params && !pendingPay.payUrl) {
+          throw new Error('未返回支付参数（请强制刷新页面后重试）');
         }
-        if (created.payUrl) {
-          location.href = created.payUrl;
-          return;
-        }
-        throw new Error('未返回支付参数（请强制刷新页面后重试）');
+        btn.disabled = false;
+        btn.textContent = '打开支付宝付款';
+        hint.innerHTML =
+          '订单已创建。请<strong>再点一次</strong>下方按钮跳转支付宝；若仍停在支付宝 H5 页，点「打开支付宝APP付款」。';
       } catch (e) {
+        pendingPay = null;
         hint.innerHTML = '<strong>下单失败：</strong>' + (e.message || e);
         btn.disabled = false;
+        btn.textContent = '支付宝支付';
       }
     }
 
