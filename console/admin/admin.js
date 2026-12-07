@@ -20,6 +20,7 @@ import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object }
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
+import { payAdmin } from '../lib/pay-admin.js';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
@@ -94,6 +95,11 @@ const state = {
   licenseDevices: null,
   licenseDevicesBusy: false,
   licenseActivate: { deviceUid: '', code: '', busy: false },
+  pay: {
+    range: '30d', status: 'all', product: '', q: '', offset: 0, limit: 50, sub: 'orders',
+    stats: null, orders: null, total: 0, fourG: null, selected: '', detail: null,
+    detailBusy: false, refund: { amount: '', reason: '' }, busy: false, exporting: false, err: '',
+  },
 };
 try {
   const v = localStorage.getItem('admin_side_collapsed');
@@ -190,6 +196,11 @@ function clearAdminDataCache() {
   state.licenseDevices = null;
   state.licenseDevicesBusy = false;
   state.licenseActivate = { deviceUid: '', code: '', busy: false };
+  if (state.pay) {
+    Object.assign(state.pay, {
+      stats: null, orders: null, total: 0, fourG: null, selected: '', detail: null, offset: 0, err: '',
+    });
+  }
   // keep logsSource
   state.q = '';
   state.deviceFilter = 'all';
@@ -1020,6 +1031,8 @@ async function loadTab(id) {
     } else if (id === 'license') {
       await ensure('licenseBatches');
       if (state.licenseSelectedId) await loadLicenseDevices(state.licenseSelectedId);
+    } else if (id === 'pay') {
+      await loadPay();
     } else if (id === 'cloudsub' || id === 'agora' || id === 'aws') {
       // 兼容旧 hash；统一走云订阅。进入即并行拉声网 + 亚马逊，页内显示 loading
       if (id === 'agora') state.cloudSubScope = 'agora';
@@ -5767,6 +5780,373 @@ function viewLicense() {
 }
 
 
+// ───────── 支付管理（alipayPay /admin；鉴权=本区 Cognito admin 组，服务端校验） ─────────
+const PAY_PRODUCTS = { cloud_storage: '云回放', ai: 'AI 高级功能', '4g_traffic': '4G 流量' };
+const PAY_STATUS = { paid: '已付款', refunded: '已退款', pending: '待支付', closed: '已关闭' };
+const PAY_RANGES = [['today', '今天'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['month', '本月'], ['all', '全部']];
+
+/** 北京时间（UTC+8）口径的时间窗，返回 ISO from / to（含边界；all 为空串）。 */
+function payRangeIso(range) {
+  const BJ = 8 * 3600_000;
+  const DAY = 86400_000;
+  const now = Date.now();
+  const bjMidnight = Math.floor((now + BJ) / DAY) * DAY - BJ;
+  let from = 0;
+  if (range === 'today') from = bjMidnight;
+  else if (range === '7d') from = bjMidnight - 6 * DAY;
+  else if (range === '30d') from = bjMidnight - 29 * DAY;
+  else if (range === 'month') {
+    const d = new Date(now + BJ);
+    from = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - BJ;
+  }
+  return { from: from ? new Date(from).toISOString() : '', to: '' };
+}
+function payMoney(v) { return '¥' + (Number(v) || 0).toFixed(2); }
+function payProductLabel(o) { return PAY_PRODUCTS[o.productType] || o.productType || '—'; }
+function payErr(e) { return (e && e.message) || String(e); }
+
+function payQuery(extra) {
+  const p = state.pay;
+  return Object.assign({ status: p.status, productType: p.product, q: p.q.trim() }, payRangeIso(p.range), extra || {});
+}
+
+async function loadPay() {
+  const p = state.pay;
+  p.err = '';
+  const range = payRangeIso(p.range);
+  try {
+    const tasks = [payAdmin('stats', range), payAdmin('listOrders', payQuery({ limit: p.limit, offset: p.offset }))];
+    if (p.sub === '4g') tasks.push(payAdmin('4gPending'));
+    const [stats, list, fourG] = await Promise.all(tasks);
+    p.stats = stats;
+    p.orders = list.orders || [];
+    p.total = Number(list.total) || 0;
+    if (fourG) p.fourG = fourG.orders || [];
+  } catch (e) {
+    p.err = payErr(e);
+    if (p.orders == null) p.orders = [];
+    throw e;
+  }
+}
+
+async function reloadPay(opts) {
+  const p = state.pay;
+  if (opts && opts.resetPage) p.offset = 0;
+  p.busy = true;
+  render();
+  try { await loadPay(); }
+  catch (e) { toast(payErr(e), 'err'); }
+  finally { p.busy = false; render(); }
+}
+
+async function openPayDetail(orderNo) {
+  const p = state.pay;
+  if (p.selected === orderNo) { p.selected = ''; p.detail = null; render(); return; }
+  p.selected = orderNo;
+  p.detail = null;
+  p.detailBusy = true;
+  p.refund = { amount: '', reason: '' };
+  render();
+  try { p.detail = await payAdmin('orderDetail', { orderNo }); }
+  catch (e) { toast(payErr(e), 'err'); p.selected = ''; }
+  finally { p.detailBusy = false; render(); }
+}
+
+function askPayRefund(order) {
+  const p = state.pay;
+  const already = Number(order.refundAmount || 0);
+  const remain = Number((Number(order.totalAmount) - already).toFixed(2));
+  const amt = p.refund.amount.trim() ? Number(p.refund.amount) : remain;
+  if (!(amt > 0) || amt > remain + 1e-9) { toast('退款金额需在 0.01 ~ ' + remain.toFixed(2) + ' 之间', 'err'); return; }
+  const full = Math.abs(amt - remain) < 0.001;
+  const reason = p.refund.reason.trim() || '客服退款';
+  state.confirm = {
+    title: '确认退款',
+    body: `订单：${order.orderNo}\n商品：${order.subject || payProductLabel(order)}\n实付：${payMoney(order.totalAmount)}，已退：${payMoney(already)}\n本次退款：${payMoney(amt)}（${full ? '全额，权益将收回' : '部分退款，权益保留'}）\n原因：${reason}\n\n确认后原路退回支付宝，不可撤销。`,
+    okText: '确认退款',
+    onOk: async () => {
+      state.confirm.busy = true;
+      render();
+      try {
+        const r = await payAdmin('refund', { orderNo: order.orderNo, amount: amt.toFixed(2), reason });
+        state.confirm = null;
+        toast(`已退款 ${payMoney(r.refundAmount)}${r.full ? '，权益已收回' : ''}`);
+        p.selected = '';
+        await reloadPay();
+        await openPayDetail(order.orderNo);
+      } catch (e) {
+        state.confirm = null;
+        toast('退款失败：' + payErr(e), 'err');
+        render();
+      }
+    },
+  };
+  render();
+}
+
+function askPay4gDone(o) {
+  state.confirm = {
+    title: '标记 4G 流量已到账',
+    body: `订单：${o.orderNo}\n设备：${o.deviceID || '—'}\n流量：${o.quotaMB ? o.quotaMB + ' MB' : '—'}\n\n请确认已在运营商 / SIM 平台完成充值。`,
+    okText: '已充值，标记到账',
+    onOk: async () => {
+      state.confirm.busy = true;
+      render();
+      try {
+        await payAdmin('4gDone', { orderNo: o.orderNo, note: 'console' });
+        state.confirm = null;
+        toast('已标记到账');
+        await reloadPay();
+      } catch (e) {
+        state.confirm = null;
+        toast('标记失败：' + payErr(e), 'err');
+        render();
+      }
+    },
+  };
+  render();
+}
+
+async function exportPayCsv() {
+  const p = state.pay;
+  p.exporting = true;
+  render();
+  try {
+    const rows = [];
+    for (let offset = 0; offset < 20000; offset += 1000) {
+      const r = await payAdmin('listOrders', payQuery({ limit: 1000, offset }));
+      rows.push(...(r.orders || []));
+      if (rows.length >= Number(r.total || 0) || !(r.orders || []).length) break;
+    }
+    const cols = [
+      ['orderNo', '订单号'], ['createdAt', '下单时间'], ['paidAt', '付款时间'], ['status', '状态'],
+      ['productType', '商品类型'], ['subject', '商品'], ['totalAmount', '金额'], ['refundAmount', '已退款'],
+      ['userLabel', '用户'], ['userID', 'userID'], ['deviceID', '设备'], ['tradeNo', '支付宝交易号'],
+      ['provisionStatus', '4G 到账'],
+    ];
+    const esc = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const csv = '\ufeff' + [cols.map((c) => c[1]).join(','), ...rows.map((o) => cols.map((c) => esc(o[c[0]])).join(','))].join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `orders-${getRegion()}-${p.range}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast(`已导出 ${rows.length} 条`);
+  } catch (e) {
+    toast('导出失败：' + payErr(e), 'err');
+  } finally {
+    p.exporting = false;
+    render();
+  }
+}
+
+function payStatusChip(o) {
+  const partial = o.status === 'paid' && Number(o.refundAmount || 0) > 0;
+  const text = partial ? '部分退款' : (PAY_STATUS[o.status] || o.status || '—');
+  return h('span', { class: 'logs-chip' + (o.status === 'paid' ? '' : ' mute') }, text);
+}
+
+function viewPayDetail() {
+  const p = state.pay;
+  if (!p.selected) return null;
+  const d = p.detail;
+  const head = h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+    h('div', {},
+      h('div', { style: { fontWeight: 700 } }, '订单详情 · ' + p.selected),
+      h('div', { class: 'faint', style: { fontSize: '12px' } }, '支付宝状态为实时查单结果'),
+    ),
+    h('button', { class: 'gbtn btn-sm', onclick: () => { p.selected = ''; p.detail = null; render(); } }, fa('fa-xmark'), ' ' + t('close')),
+  );
+  if (p.detailBusy || !d) {
+    return h('div', { class: 'glass logs-dock', style: { flexDirection: 'column', alignItems: 'stretch', gap: '12px' } }, head, loading('…'));
+  }
+  const o = d.order || {};
+  const ali = d.alipay || {};
+  const ent = d.entitlement;
+  const kv = (k, v, copy) => h('tr', {},
+    h('th', { style: { width: '120px', textAlign: 'left' } }, k),
+    h('td', copy && v ? { class: 'mono', title: '点击复制', style: { cursor: 'pointer' }, onclick: () => copyText(String(v)) } : {}, v == null || v === '' ? '—' : String(v)));
+  const remain = Number((Number(o.totalAmount) - Number(o.refundAmount || 0)).toFixed(2));
+  const canRefund = o.status === 'paid' && remain > 0;
+  const refunds = o.refunds || [];
+
+  return h('div', { class: 'glass logs-dock', style: { flexDirection: 'column', alignItems: 'stretch', gap: '12px' } },
+    head,
+    h('div', { class: 'agora-table-wrap' }, h('table', { class: 'admin-table' }, h('tbody', {},
+      kv('商品', o.subject || payProductLabel(o)),
+      kv('状态', (PAY_STATUS[o.status] || o.status) + (Number(o.refundAmount || 0) > 0 ? `（已退 ${payMoney(o.refundAmount)}）` : '')),
+      kv('金额', payMoney(o.totalAmount)),
+      kv('用户', d.userLabel || ''),
+      kv('userID', o.userID, true),
+      kv('设备', o.deviceID, true),
+      kv('下单时间', fmt(o.createdAt)),
+      kv('付款时间', o.paidAt ? fmt(o.paidAt) : ''),
+      kv('支付宝交易号', o.tradeNo, true),
+      kv('支付宝实时', ali.error ? '查询失败：' + ali.error
+        : [ali.tradeStatus || ali.code, ali.totalAmount ? payMoney(ali.totalAmount) : '', ali.buyerLogonId || '', ali.verified === false ? '验签失败' : ''].filter(Boolean).join(' · ')),
+      kv('权益', ent ? [PAY_PRODUCTS[ent.productType] || ent.productType, ent.status, ent.expireAt ? '到期 ' + fmt(ent.expireAt) : ''].filter(Boolean).join(' · ') : (o.entitlementId ? '已收回 / 不存在' : '未发放')),
+      o.productType === '4g_traffic' ? kv('4G 到账', o.provisionStatus === 'done'
+        ? `已到账 ${fmt(o.provisionedAt)}（${o.provisionOperator || '—'}）${o.provisionNote ? ' ' + o.provisionNote : ''}`
+        : (o.provisionStatus === 'pending' ? '待到账' : (o.provisionStatus || '—'))) : null,
+    ))),
+    refunds.length ? h('div', { class: 'agora-table-wrap' }, h('table', { class: 'admin-table' },
+      h('thead', {}, h('tr', {}, h('th', {}, '退款时间'), h('th', {}, '金额'), h('th', {}, '原因'), h('th', {}, '操作人'))),
+      h('tbody', {}, ...refunds.map((r) => h('tr', {},
+        h('td', {}, fmt(r.at)), h('td', {}, payMoney(r.amount)), h('td', {}, r.reason || '—'), h('td', {}, r.operator || '—')))),
+    )) : null,
+    canRefund ? h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' } },
+      h('div', { class: 'admin-field', style: { minWidth: '140px', flex: '1' } },
+        h('label', {}, `退款金额（留空=剩余 ${remain.toFixed(2)}）`),
+        h('input', {
+          value: p.refund.amount, placeholder: remain.toFixed(2), inputmode: 'decimal',
+          oninput: (ev) => { p.refund.amount = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field', style: { minWidth: '180px', flex: '2' } },
+        h('label', {}, '退款原因'),
+        h('input', { value: p.refund.reason, placeholder: '客服退款', oninput: (ev) => { p.refund.reason = ev.target.value; } }),
+      ),
+      h('button', { class: 'gbtn btn-sm danger', onclick: () => askPayRefund(o) }, fa('fa-rotate-left'), ' 退款'),
+    ) : null,
+  );
+}
+
+function viewPay4g() {
+  const p = state.pay;
+  const rows = p.fourG;
+  if (rows == null) return loading('…');
+  if (!rows.length) return studioEmpty('fa-sim-card', '没有待到账的 4G 订单', '用户购买 4G 流量包后会出现在这里，充值完成后标记到账');
+  return h('div', { class: 'glass agora-table-wrap' }, h('table', { class: 'admin-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, '付款时间'), h('th', {}, '订单号'), h('th', {}, '设备'), h('th', {}, '流量'), h('th', {}, '金额'), h('th', {}, ''))),
+    h('tbody', {}, ...rows.map((o) => h('tr', {},
+      h('td', {}, fmt(o.paidAt)),
+      h('td', { class: 'mono', title: o.orderNo, style: { cursor: 'pointer' }, onclick: () => copyText(o.orderNo) }, shortId(o.orderNo)),
+      h('td', { class: 'mono', title: o.deviceID, style: { cursor: 'pointer' }, onclick: () => copyText(o.deviceID || '') }, shortId(o.deviceID || '—')),
+      h('td', {}, o.quotaMB ? o.quotaMB + ' MB' : '—'),
+      h('td', {}, payMoney(o.totalAmount)),
+      h('td', {}, h('button', { class: 'gbtn btn-sm primary', onclick: () => askPay4gDone(o) }, fa('fa-check'), ' 标记到账')),
+    ))),
+  ));
+}
+
+function viewPay() {
+  const p = state.pay;
+  const s = (p.stats && p.stats.summary) || null;
+  const num = (v) => (s ? String(v) : '…');
+  const statCard = (icon, k, v, sub, opts) => h(opts && opts.onclick ? 'button' : 'div', Object.assign({
+    class: 'logs-source info' + (opts && opts.on ? ' on' : ''),
+  }, opts && opts.onclick ? { type: 'button', onclick: opts.onclick } : {}),
+  h('span', { class: 'logs-source-ico' }, fa(icon)),
+  h('span', { class: 'k' }, k),
+  h('span', { class: 'v num' }, v),
+  h('span', { class: 's' }, sub));
+
+  const byProduct = Object.entries((p.stats && p.stats.byProduct) || {});
+  const byDay = Object.entries((p.stats && p.stats.byDay) || {}).sort((a, b) => a[0].localeCompare(b[0])).slice(-31);
+  const maxDay = Math.max(1, ...byDay.map(([, v]) => v.amount));
+  const trend = byDay.length > 1 ? h('div', { class: 'glass logs-dock', style: { flexDirection: 'column', alignItems: 'stretch', gap: '8px' } },
+    h('div', { class: 'faint', style: { fontSize: '12px' } }, '每日收入（北京时间）'),
+    h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: '3px', height: '72px' } },
+      ...byDay.map(([day, v]) => h('div', {
+        title: `${day}  收入 ${payMoney(v.amount)} / ${v.count} 笔${v.refund ? '  退款 ' + payMoney(v.refund) : ''}`,
+        style: {
+          flex: '1', minWidth: '4px', borderRadius: '3px 3px 0 0', background: 'var(--accent)', opacity: '0.75',
+          height: Math.max(2, Math.round((v.amount / maxDay) * 72)) + 'px',
+        },
+      }))),
+  ) : null;
+
+  const rangeSel = h('select', {}, ...PAY_RANGES.map(([v, l]) => h('option', { value: v, selected: p.range === v }, l)));
+  rangeSel.addEventListener('change', () => { p.range = rangeSel.value; reloadPay({ resetPage: true }); });
+  const statusSel = h('select', {},
+    h('option', { value: 'all', selected: p.status === 'all' }, '全部状态'),
+    ...Object.entries(PAY_STATUS).map(([v, l]) => h('option', { value: v, selected: p.status === v }, l)));
+  statusSel.addEventListener('change', () => { p.status = statusSel.value; reloadPay({ resetPage: true }); });
+  const productSel = h('select', {},
+    h('option', { value: '', selected: !p.product }, '全部商品'),
+    ...Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', { value: v, selected: p.product === v }, l)));
+  productSel.addEventListener('change', () => { p.product = productSel.value; reloadPay({ resetPage: true }); });
+  const search = h('input', {
+    value: p.q, placeholder: '订单号 / 手机号 / userID / 设备 ID，回车搜索',
+    oninput: (ev) => { p.q = ev.target.value; },
+    onkeydown: (ev) => { if (ev.key === 'Enter') reloadPay({ resetPage: true }); },
+  });
+
+  const orders = p.orders;
+  const stream = orders == null
+    ? loading('…')
+    : (!orders.length
+      ? studioEmpty('fa-receipt', p.err ? '加载失败' : '没有符合条件的订单', p.err || '调整时间范围或筛选条件试试')
+      : studioStream(studioGroups(orders, (o) => o.createdAt, 1000), (o) => h('article', {
+          class: 'glass logs-card' + (p.selected === o.orderNo ? ' on' : ''),
+          onclick: (ev) => {
+            if (ev.target && ev.target.closest && ev.target.closest('.logs-chip.copy')) return;
+            openPayDetail(o.orderNo);
+          },
+        },
+        h('div', { class: 'logs-card-mark' }, fa(o.productType === '4g_traffic' ? 'fa-sim-card' : (o.productType === 'ai' ? 'fa-wand-magic-sparkles' : 'fa-cloud'))),
+        h('div', { class: 'logs-card-body' },
+          h('div', { class: 'logs-card-code' }, `${payMoney(o.totalAmount)} · ${o.subject || payProductLabel(o)}`),
+          h('div', { class: 'logs-card-meta' },
+            payStatusChip(o),
+            o.userLabel ? h('span', { class: 'logs-chip mute' }, fa('fa-user'), ' ' + o.userLabel) : null,
+            o.deviceID ? h('span', { class: 'logs-chip mute copy', title: o.deviceID, onclick: (e) => { e.stopPropagation(); copyText(o.deviceID); } },
+              fa('fa-microchip'), h('span', { class: 'clip' }, shortId(o.deviceID))) : null,
+            h('span', { class: 'logs-chip mute copy', title: o.orderNo, onclick: (e) => { e.stopPropagation(); copyText(o.orderNo); } },
+              fa('fa-hashtag'), h('span', { class: 'clip' }, shortId(o.orderNo))),
+            o.productType === '4g_traffic' && o.provisionStatus
+              ? h('span', { class: 'logs-chip' + (o.provisionStatus === 'pending' ? '' : ' mute') }, o.provisionStatus === 'pending' ? '流量待到账' : '流量已到账')
+              : null,
+          ),
+        ),
+        h('div', { class: 'logs-card-side' }, cardWhen(o.paidAt || o.createdAt)))));
+
+  const pageFrom = p.total ? p.offset + 1 : 0;
+  const pageTo = Math.min(p.offset + p.limit, p.total);
+  const pager = p.total > p.limit ? h('div', { class: 'glass logs-dock', style: { justifyContent: 'center' } },
+    h('button', { class: 'gbtn btn-sm', disabled: p.busy || p.offset === 0, onclick: () => { p.offset = Math.max(0, p.offset - p.limit); reloadPay(); } }, fa('fa-chevron-left'), ' 上一页'),
+    h('span', { class: 'faint' }, `${pageFrom}-${pageTo} / ${p.total}`),
+    h('button', { class: 'gbtn btn-sm', disabled: p.busy || pageTo >= p.total, onclick: () => { p.offset += p.limit; reloadPay(); } }, '下一页 ', fa('fa-chevron-right')),
+  ) : null;
+
+  const rangeLabel = (PAY_RANGES.find(([v]) => v === p.range) || ['', ''])[1];
+  return h('div', { class: 'users-page logs-page' },
+    h('div', { class: 'glass logs-hero' },
+      h('div', {},
+        h('div', { class: 'logs-kicker' }, 'PAYMENTS · ' + getRegion().toUpperCase()),
+        h('h1', {}, '支付订单'),
+        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总、退款与 4G 流量到账处理'),
+        h('div', { class: 'logs-hero-meta' },
+          chip(rangeLabel),
+          ...byProduct.map(([k, v]) => chip(`${PAY_PRODUCTS[k] || k} ${payMoney(v.amount)} / ${v.count} 笔`))),
+      ),
+      h('div', { class: 'logs-source-grid' },
+        statCard('fa-yen-sign', '收入', s ? payMoney(s.paidAmount) : '…', num(s && s.paidCount) + ' 笔', { on: p.sub === 'orders', onclick: () => { p.sub = 'orders'; render(); } }),
+        statCard('fa-rotate-left', '退款', s ? payMoney(s.refundAmount) : '…', num(s && s.refundCount) + ' 笔'),
+        statCard('fa-sack-dollar', '净收入', s ? payMoney(s.netAmount) : '…', '收入 − 退款'),
+        statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '点此处理', {
+          on: p.sub === '4g',
+          onclick: async () => { p.sub = '4g'; p.fourG = null; render(); await reloadPay(); },
+        }),
+      ),
+    ),
+    h('div', { class: 'glass logs-dock' },
+      h('div', { class: 'logs-search' }, fa('fa-magnifying-glass'), search),
+      rangeSel, statusSel, productSel,
+      h('button', { class: 'gbtn btn-sm', disabled: p.busy, onclick: () => reloadPay() }, fa('fa-rotate'), ' ' + t('refresh')),
+      h('button', { class: 'gbtn btn-sm', disabled: p.exporting, onclick: () => exportPayCsv() }, fa('fa-file-csv'), p.exporting ? ' 导出中…' : ' 导出 CSV'),
+    ),
+    p.err && p.err.indexOf('权限') >= 0 ? h('div', { class: 'glass logs-dock' }, fa('fa-lock'), ' ' + p.err) : null,
+    p.sub === '4g' ? viewPay4g() : trend,
+    p.sub === '4g' ? null : viewPayDetail(),
+    p.sub === '4g' ? null : stream,
+    p.sub === '4g' ? null : pager,
+  );
+}
+
 function render() {
   let body;
   if (state.tab === 'overview') body = viewOverview();
@@ -5774,6 +6154,7 @@ function render() {
   else if (state.tab === 'devices') body = viewDevices();
   else if (state.tab === 'remote') body = viewRemote();
   else if (state.tab === 'license') body = viewLicense();
+  else if (state.tab === 'pay') body = viewPay();
   else if (state.tab === 'records') body = viewRecords();
   else if (state.tab === 'logs') body = viewLogs();
   else if (state.tab === 'cloudsub' || state.tab === 'agora' || state.tab === 'aws') body = viewCloudSub();

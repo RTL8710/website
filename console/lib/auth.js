@@ -101,6 +101,24 @@ export async function signOut() {
 }
 
 export function currentIdToken() { return _idToken; }
+/** idToken 过期 / 刚加入 Cognito 组后，用 refresh token 换新 idToken；成功返回新 token。 */
+export async function refreshIdToken() {
+  try {
+    const p = await pool();
+    const user = p.getCurrentUser();
+    if (!user) return null;
+    const session = await new Promise((resolve) => user.getSession((err, s) => resolve(err ? null : s)));
+    if (!session) return null;
+    const fresh = await new Promise((resolve) => {
+      user.refreshSession(session.getRefreshToken(), (err, s) => resolve(err ? null : s));
+    });
+    if (!fresh) return null;
+    _idToken = fresh.getIdToken().getJwtToken();
+    return _idToken;
+  } catch (_) {
+    return null;
+  }
+}
 export function currentIdentityId() { return _identityId; }
 
 // Cognito Identity 服务裸调用(AWS JSON 1.1,登录 token 授权,无需签名)

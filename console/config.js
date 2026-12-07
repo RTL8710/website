@@ -13,6 +13,8 @@ export const REGIONS = {
     s3Bucket: 'anhaivisionwebsite-storage-77a56c21009c2-tokyomig',
     iotEndpoint: 'atwwuuu2m6zxs-ats.iot.ap-northeast-1.amazonaws.com',
     kvsRegion: 'ap-northeast-1',
+    // 支付管理：alipayPay Function URL /admin（Bearer idToken + Cognito admin 组，服务端校验）
+    payAdmin: 'https://umi3ambl5rwcfgagwmaut6kaju0tbxkz.lambda-url.ap-northeast-1.on.aws/admin',
   },
   us: {
     code: 'us', label: '美洲', region: 'us-east-2',
@@ -25,6 +27,7 @@ export const REGIONS = {
     // 默认媒体桶=ohiomig；历史 Gen1 ohio URL 靠 Cognito OhiomigReadDeviceUploadBuckets 跨桶预签名
     iotEndpoint: 'atwwuuu2m6zxs-ats.iot.us-east-2.amazonaws.com',
     kvsRegion: 'us-east-2',
+    payAdmin: 'https://go5bj5ikerqv7nqteleuxaaycq0igotu.lambda-url.us-east-2.on.aws/admin',
   },
   eu: {
     code: 'eu', label: '欧洲', region: 'eu-west-3',
@@ -36,6 +39,7 @@ export const REGIONS = {
     s3Bucket: 'anhaivisionwebsite-storage-77a56c21fa934-parismig',
     iotEndpoint: 'atwwuuu2m6zxs-ats.iot.eu-west-3.amazonaws.com',
     kvsRegion: 'eu-west-3',
+    payAdmin: 'https://ddrmw5sxxbdzmsllkfbytlv25e0snffo.lambda-url.eu-west-3.on.aws/admin',
   },
 };
 // 登录页区域顺序；旧 localStorage ap-mig → 映射为 ap（见下方 _region 初始化）
@@ -75,6 +79,7 @@ export let S3_BUCKET = REGIONS[_region].s3Bucket;
 /** 媒体/缩略图桶；缺省与 S3_BUCKET 相同（ap 已统一 tokyomig）。 */
 export let S3_MEDIA_BUCKET = REGIONS[_region].s3MediaBucket || REGIONS[_region].s3Bucket;
 export let IOT_ENDPOINT = REGIONS[_region].iotEndpoint;
+export function payAdminUrl() { return REGIONS[_region].payAdmin || ''; }
 function _mkCognito(r) { const c = REGIONS[r]; return { region: c.region, userPoolId: c.userPoolId, userPoolClientId: c.userPoolClientId, identityPoolId: c.identityPoolId }; }
 function _mkAppsync(r) { const c = REGIONS[r]; return { endpoint: c.appsync, region: c.region, apiKey: c.apiKey }; }
 function _refresh() {
