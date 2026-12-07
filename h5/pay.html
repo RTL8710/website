@@ -88,6 +88,7 @@
     const qs = new URLSearchParams(location.search);
     const planId = qs.get('plan') || 'cloud_monthly';
     let productType = qs.get('product') || '';
+    const preferDeviceId = (qs.get('device') || qs.get('deviceId') || '').trim();
     const doneOrder = qs.get('orderNo') || '';
     const isReturn = qs.get('done') === '1' && !!doneOrder;
 
@@ -189,14 +190,20 @@
           el('payHint').textContent = '当前账号没有设备，请先在 App 绑定设备后再购云回放 / 4G。';
           return;
         }
+        let preferIdx = 0;
+        if (preferDeviceId) {
+          const hit = devices.findIndex((d) => (d.id || '') === preferDeviceId);
+          if (hit >= 0) preferIdx = hit;
+        }
         devices.forEach((d, i) => {
           const id = d.id || '';
           if (!id) return;
           const name = d.name || id.slice(0, 8);
+          const selected = i === preferIdx;
           const lab = document.createElement('label');
-          lab.className = 'device-opt' + (i === 0 ? ' on' : '');
+          lab.className = 'device-opt' + (selected ? ' on' : '');
           lab.innerHTML =
-            `<input type="radio" name="device" value="${id.replace(/"/g, '')}" ${i === 0 ? 'checked' : ''} />` +
+            `<input type="radio" name="device" value="${id.replace(/"/g, '')}" ${selected ? 'checked' : ''} />` +
             `<span class="dot${d.online ? ' on' : ''}" aria-hidden="true"></span>` +
             `<span class="meta"><div class="nm"></div><div class="id"></div></span>`;
           lab.querySelector('.nm').textContent = name;
