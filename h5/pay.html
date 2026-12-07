@@ -4,7 +4,29 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>确认支付 · 安海视云服务</title>
-  <link rel="stylesheet" href="./styles.css?v=20261207w" />
+  <link rel="stylesheet" href="./styles.css?v=20261207x" />
+  <style>
+    .device-pick { display: grid; gap: 8px; margin: 4px 0 12px; }
+    .device-pick-label { font-size: 12px; color: var(--muted); margin: 0 0 2px; }
+    .device-opt {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 12px; border-radius: 12px; cursor: pointer;
+      border: 1px solid var(--line); background: rgba(10,165,168,0.04);
+    }
+    .device-opt input { flex: none; width: 18px; height: 18px; accent-color: var(--accent2); }
+    .device-opt.on {
+      border-color: rgba(10,165,168,0.45);
+      background: rgba(10,165,168,0.12);
+    }
+    .device-opt .meta { min-width: 0; flex: 1; }
+    .device-opt .nm { font-weight: 750; font-size: 14px; }
+    .device-opt .id { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .device-opt .dot {
+      width: 8px; height: 8px; border-radius: 50%; flex: none;
+      background: #94a3b8;
+    }
+    .device-opt .dot.on { background: #16a34a; }
+  </style>
 </head>
 <body>
   <div class="shell">
@@ -31,10 +53,9 @@
       <section class="pay-box">
         <div class="row"><span class="k">账号</span><span class="v" id="account">—</span></div>
         <div class="row"><span class="k">商品</span><span class="v" id="subject">—</span></div>
-        <div class="row hidden" id="deviceRow"><span class="k">设备</span>
-          <span class="v" style="flex:1;min-width:0">
-            <select id="device" class="btn btn-ghost" style="width:100%;min-height:36px;padding:0 8px"></select>
-          </span>
+        <div class="hidden" id="deviceRow">
+          <p class="device-pick-label">选择设备</p>
+          <div class="device-pick" id="deviceList" role="radiogroup" aria-label="选择设备"></div>
         </div>
         <div class="row"><span class="k">支付方式</span><span class="v">支付宝</span></div>
 
@@ -153,22 +174,34 @@
           el('payHint').textContent = '账号档案不完整，无法选择设备';
           return;
         }
-        devices = await fetchMyDevices(userRowId).catch(() => []);
-        const sel = el('device');
-        sel.innerHTML = '';
+        // fetchMyDevices 返回 normalizeDevice 列表：{ id, name, online, ... }
+        devices = await fetchMyDevices(userRowId).catch((e) => {
+          console.warn('fetchMyDevices', e);
+          return [];
+        });
+        const box = el('deviceList');
+        box.innerHTML = '';
         if (!devices.length) {
           el('payHint').textContent = '当前账号没有设备，请先在 App 绑定设备后再购云回放 / 4G。';
           return;
         }
-        devices.forEach((d) => {
-          const id = d.deviceId || d.device?.id || '';
-          const name = d.device?.deviceGeneralInformation?.deviceName
-            || d.device?.name
-            || id.slice(0, 8);
-          const o = document.createElement('option');
-          o.value = id;
-          o.textContent = name;
-          sel.appendChild(o);
+        devices.forEach((d, i) => {
+          const id = d.id || '';
+          if (!id) return;
+          const name = d.name || id.slice(0, 8);
+          const lab = document.createElement('label');
+          lab.className = 'device-opt' + (i === 0 ? ' on' : '');
+          lab.innerHTML =
+            `<input type="radio" name="device" value="${id.replace(/"/g, '')}" ${i === 0 ? 'checked' : ''} />` +
+            `<span class="dot${d.online ? ' on' : ''}" aria-hidden="true"></span>` +
+            `<span class="meta"><div class="nm"></div><div class="id"></div></span>`;
+          lab.querySelector('.nm').textContent = name;
+          lab.querySelector('.id').textContent = id;
+          lab.addEventListener('change', () => {
+            box.querySelectorAll('.device-opt').forEach((n) => n.classList.remove('on'));
+            lab.classList.add('on');
+          });
+          box.appendChild(lab);
         });
       } else {
         el('deviceRow').classList.add('hidden');
@@ -179,13 +212,18 @@
       el('payBtn').onclick = onPay;
     }
 
+    function selectedDeviceId() {
+      const checked = document.querySelector('input[name="device"]:checked');
+      return checked ? checked.value : '';
+    }
+
     async function onPay() {
       const btn = el('payBtn');
       const hint = el('payHint');
       btn.disabled = true;
       hint.textContent = '正在创建订单…';
       try {
-        const deviceID = needDevice() ? el('device').value : '';
+        const deviceID = needDevice() ? selectedDeviceId() : '';
         if (needDevice() && !deviceID) throw new Error('请选择设备');
         const returnUrl = new URL('./pay.html', location.href).href;
         const quitUrl = new URL('./plans.html', location.href).href;
