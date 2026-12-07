@@ -6070,7 +6070,10 @@ function viewPay() {
     ...Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', { value: v, selected: p.product === v }, l)));
   productSel.addEventListener('change', () => { p.product = productSel.value; reloadPay({ resetPage: true }); });
   const search = h('input', {
-    value: p.q, placeholder: '订单号 / 手机号 / userID / 设备 ID，回车搜索',
+    type: 'search',
+    value: p.q,
+    placeholder: '订单号 / 手机号 / userID / 设备 ID',
+    autocomplete: 'off',
     oninput: (ev) => { p.q = ev.target.value; },
     onkeydown: (ev) => { if (ev.key === 'Enter') reloadPay({ resetPage: true }); },
   });
