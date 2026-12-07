@@ -4,14 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>选购套餐 · 安海视云服务</title>
-  <link rel="stylesheet" href="./styles.css?v=20261207w" />
+  <link rel="stylesheet" href="./styles.css?v=20261207z" />
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">安</div>
-        <div>商品与服务<small id="who">加载中…</small></div>
+        <div>商品与服务<small id="who">…</small></div>
       </div>
       <a class="top-link" href="#" id="authLink">登录</a>
     </header>
@@ -35,7 +35,7 @@
       </div>
 
       <div class="grid" id="planList"></div>
-      <p class="notice" id="status">正在加载套餐…</p>
+      <p class="notice" id="status">准备中…</p>
 
       <footer class="footer">
         深圳市安海视科技有限公司 · 套餐以实际下单为准
@@ -46,8 +46,12 @@
   <script type="module">
     import { restoreSession, signOut, warmupAuth } from '../console/lib/auth.js';
     import { listPlans, regionLabel } from './pay-api.js';
+    import {
+      withTimeout,
+      hasCognitoLocalSession,
+      readPlansCache,
+    } from './h5-util.js';
 
-    warmupAuth();
     let session = null;
     let cat = 'cloud_storage';
     let plans = [];
@@ -57,6 +61,10 @@
     const who = document.getElementById('who');
     const authLink = document.getElementById('authLink');
     document.getElementById('regionTag').textContent = regionLabel() || '东南亚';
+
+    function loginHref() {
+      return './login.html?next=' + encodeURIComponent('./plans.html');
+    }
 
     function paintAuth() {
       if (session?.sub) {
@@ -71,7 +79,7 @@
       } else {
         who.textContent = '未登录';
         authLink.textContent = '登录';
-        authLink.href = './login.html?next=' + encodeURIComponent('./plans.html');
+        authLink.href = loginHref();
         authLink.onclick = null;
       }
     }
@@ -80,10 +88,11 @@
       const rows = plans.filter((p) => p.productType === cat || p.cat === cat);
       if (!rows.length) {
         list.innerHTML = '';
-        status.textContent = '该分类暂无套餐';
+        if (!status.dataset.busy) status.textContent = '该分类暂无套餐';
         return;
       }
       status.textContent = '';
+      status.dataset.busy = '';
       list.innerHTML = rows.map((p) => {
         const id = p.id;
         const title = p.title || p.subject || id;
@@ -107,17 +116,74 @@
       }).join('');
     }
 
-    async function loadPlans() {
+    function showLoginHint(extra) {
+      status.dataset.busy = '';
+      status.innerHTML =
+        '请先<a href="' + loginHref() + '">登录</a>后查看可购套餐。' +
+        (extra ? `（${extra}）` : '');
+      list.innerHTML = '';
+    }
+
+    function showRetry(errMsg) {
+      status.dataset.busy = '';
+      status.innerHTML =
+        '<strong>加载失败：</strong>' + (errMsg || '未知错误') +
+        ' <a href="#" id="retryPlans">重试</a> · <a href="' + loginHref() + '">重新登录</a>';
+      const a = document.getElementById('retryPlans');
+      if (a) {
+        a.onclick = (e) => {
+          e.preventDefault();
+          loadPlans(true);
+        };
+      }
+    }
+
+    async function loadPlans(forceNet) {
+      if (!session?.sub) {
+        showLoginHint();
+        return;
+      }
+      if (!forceNet) {
+        const cached = readPlansCache(cat);
+        if (cached?.length) {
+          plans = cached.map((p) => ({ ...p, productType: p.productType || cat }));
+          render();
+          status.dataset.busy = '1';
+          status.textContent = '正在刷新套餐…';
+        } else {
+          status.dataset.busy = '1';
+          status.textContent = '正在加载套餐…';
+        }
+      } else {
+        status.dataset.busy = '1';
+        status.textContent = '正在加载套餐…';
+      }
       try {
         const data = await listPlans(cat);
         plans = (data.plans || []).map((p) => ({ ...p, productType: p.productType || cat }));
         render();
       } catch (e) {
-        // 未登录时 listPlans 需要 token；回落展示说明
-        status.innerHTML = '请先<a href="./login.html?next=' + encodeURIComponent('./plans.html') + '">登录</a>后查看可购套餐。' +
-          (e.message ? `（${e.message}）` : '');
-        list.innerHTML = '';
+        if (plans.length) {
+          status.dataset.busy = '';
+          status.innerHTML =
+            '已显示缓存套餐。刷新失败：' + (e.message || e) +
+            ' <a href="#" id="retryPlans2">重试</a>';
+          const a = document.getElementById('retryPlans2');
+          if (a) a.onclick = (ev) => { ev.preventDefault(); loadPlans(true); };
+        } else {
+          showRetry(e.message || String(e));
+        }
       }
+    }
+
+    async function safeRestoreSession() {
+      // 无本地 Cognito 凭证：跳过拉 SDK，避免 Chrome 冷启动一直转圈
+      if (!hasCognitoLocalSession()) return null;
+      warmupAuth();
+      return withTimeout(restoreSession(), 12000, '登录恢复超时').catch((e) => {
+        console.warn('[plans] restoreSession', e);
+        return null;
+      });
     }
 
     document.querySelectorAll('.tab').forEach((btn) => {
@@ -125,17 +191,19 @@
         document.querySelectorAll('.tab').forEach((b) => b.classList.remove('on'));
         btn.classList.add('on');
         cat = btn.dataset.cat;
-        if (session) loadPlans();
-        else render();
+        if (session) loadPlans(false);
+        else {
+          plans = [];
+          showLoginHint();
+        }
       });
     });
 
-    session = await restoreSession().catch(() => null);
+    status.textContent = '正在检查登录状态…';
+    session = await safeRestoreSession();
     paintAuth();
-    if (session) await loadPlans();
-    else {
-      status.innerHTML = '请先<a href="./login.html?next=' + encodeURIComponent('./plans.html') + '">登录</a>查看套餐并支付。';
-    }
+    if (session) await loadPlans(false);
+    else showLoginHint();
   </script>
 </body>
 </html>

@@ -83,8 +83,8 @@
     import { restoreSession, warmupAuth } from '../console/lib/auth.js';
     import { fetchMyDevices } from '../console/lib/graphql.js';
     import { createWapOrder, queryOrder, listPlans } from './pay-api.js';
+    import { withTimeout, hasCognitoLocalSession } from './h5-util.js';
 
-    warmupAuth();
     const qs = new URLSearchParams(location.search);
     const planId = qs.get('plan') || 'cloud_monthly';
     let productType = qs.get('product') || '';
@@ -139,8 +139,18 @@
       el('payBtn').onclick = () => { location.href = './plans.html'; };
     }
 
+    async function safeRestoreSession() {
+      if (!hasCognitoLocalSession()) return null;
+      warmupAuth();
+      return withTimeout(restoreSession(), 12000, '登录恢复超时').catch((e) => {
+        console.warn('[pay] restoreSession', e);
+        return null;
+      });
+    }
+
     async function boot() {
-      session = await restoreSession().catch(() => null);
+      el('payHint').textContent = '正在检查登录状态…';
+      session = await safeRestoreSession();
       if (!session?.sub) {
         location.replace('./login.html?next=' + encodeURIComponent(location.href));
         return;
@@ -152,7 +162,8 @@
         return;
       }
 
-      // 拉套餐目录，补齐 productType / 展示
+      // 拉套餐目录，补齐 productType / 展示（带超时，避免 Chrome 一直转圈）
+      el('payHint').textContent = '正在加载套餐…';
       const cats = productType ? [productType] : ['cloud_storage', 'ai', '4g_traffic'];
       for (const c of cats) {
         try {
@@ -163,10 +174,16 @@
             productType = hit.productType || c;
             break;
           }
-        } catch (_) {}
+        } catch (e) {
+          console.warn('[pay] listPlans', c, e);
+        }
       }
       if (!plan) {
-        el('payHint').textContent = '找不到套餐 ' + planId;
+        el('payHint').innerHTML =
+          '找不到套餐 ' + planId +
+          '，或加载超时。<a href="./plans.html">返回套餐</a> / <a href="#" id="payRetry">重试</a>';
+        const r = document.getElementById('payRetry');
+        if (r) r.onclick = (ev) => { ev.preventDefault(); boot(); };
         return;
       }
       el('subject').textContent = plan.title || plan.subject || planId;

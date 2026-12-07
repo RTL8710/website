@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>登录 · 安海视云服务</title>
-  <link rel="stylesheet" href="./styles.css?v=20261207w" />
+  <link rel="stylesheet" href="./styles.css?v=20261207z" />
 </head>
 <body>
   <div class="shell">
@@ -36,8 +36,9 @@
   <script type="module">
     import { REGION_ORDER, REGIONS, setRegion, getRegion } from '../console/config.js';
     import { signIn, restoreSession, warmupAuth } from '../console/lib/auth.js';
+    import { withTimeout, hasCognitoLocalSession } from './h5-util.js';
 
-    warmupAuth();
+    const hint = document.getElementById('hint');
     const sel = document.getElementById('region');
     REGION_ORDER.forEach((code) => {
       const o = document.createElement('option');
@@ -49,21 +50,34 @@
     sel.addEventListener('change', () => setRegion(sel.value));
 
     const next = new URLSearchParams(location.search).get('next') || './plans.html';
-    restoreSession().then((s) => {
-      if (s?.sub) location.replace(next);
-    }).catch(() => {});
+
+    // 仅在已有本地会话时恢复；无凭证则立刻可登录，避免 Chrome 卡在 SDK 加载
+    if (hasCognitoLocalSession()) {
+      hint.textContent = '正在恢复登录…';
+      warmupAuth();
+      withTimeout(restoreSession(), 12000, '登录恢复超时')
+        .then((s) => {
+          if (s?.sub) location.replace(next);
+          else hint.textContent = '登录后可选择套餐并用支付宝付款。';
+        })
+        .catch(() => {
+          hint.textContent = '登录后可选择套餐并用支付宝付款。';
+        });
+    } else {
+      // 后台预热 SDK，不挡输入
+      warmupAuth();
+    }
 
     document.getElementById('loginBtn').addEventListener('click', async () => {
-      const hint = document.getElementById('hint');
       const btn = document.getElementById('loginBtn');
       const u = document.getElementById('user').value.trim();
       const p = document.getElementById('pass').value;
       if (!u || !p) { hint.textContent = '请输入账号和密码'; return; }
       btn.disabled = true;
-      hint.textContent = '登录中…';
+      hint.textContent = '登录中（首次可能需几秒下载登录组件）…';
       try {
         setRegion(sel.value);
-        await signIn(u, p);
+        await withTimeout(signIn(u, p), 45000, '登录超时，请检查网络后重试');
         location.replace(next);
       } catch (e) {
         hint.innerHTML = '<strong>登录失败：</strong>' + (e.message || e);
