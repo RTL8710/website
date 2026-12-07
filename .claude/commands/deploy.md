@@ -5,7 +5,7 @@ allowed-tools: Bash
 
 把当前网站改动推到分支,**push 会自动触发两个 workflow 部署两处**,无需手动 SSH:
 - `deploy.yml`（Deploy to GitHub Pages）→ https://rtl8710.github.io/website/(海外备份)
-- `deploy-server.yml`（Deploy to Server)→ 自动 SSH 到自建服务器 `194.60.95.26` 做 `git reset --hard`(只更新 `/var/www/website` 静态文件,**不碰 nginx/SSL**)→ https://anhaishi.cn(主站)。用仓库 Secrets(SERVER_HOST/PORT/USER/PASSWORD)。
+- `deploy-server.yml`（Deploy to Server)→ 自动 SSH 到自建服务器 `181.215.136.30` 做 `git reset --hard`(只更新 `/var/www/website` 静态文件,**不碰 nginx/SSL**)→ https://anhaishi.cn(主站)。用仓库 Secrets(SERVER_HOST/PORT/USER/PASSWORD)。
 
 工作目录:`/Users/jinhuilv/source/flutter/ahstools/docs/website`
 
