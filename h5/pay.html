@@ -237,7 +237,10 @@
         sessionStorage.setItem('ahs_wap_order', created.orderNo);
         hint.textContent = '即将跳转支付宝…';
         // 用 DOM 建表单 POST，避免 HTML 转义弄坏 return_url / sign（invalid-signature）
-        const gateway = created.gateway || 'https://openapi.alipay.com/gateway.do';
+        let gateway = created.gateway || 'https://openapi.alipay.com/gateway.do?charset=utf-8';
+        if (!/[?&]charset=/i.test(gateway)) {
+          gateway += (gateway.includes('?') ? '&' : '?') + 'charset=utf-8';
+        }
         const params = created.payParams;
         if (!params || typeof params !== 'object') throw new Error('未返回支付参数');
         const form = document.createElement('form');
