@@ -236,28 +236,35 @@
         });
         sessionStorage.setItem('ahs_wap_order', created.orderNo);
         hint.textContent = '即将跳转支付宝…';
-        // 用 DOM 建表单 POST，避免 HTML 转义弄坏 return_url / sign（invalid-signature）
-        let gateway = created.gateway || 'https://openapi.alipay.com/gateway.do?charset=utf-8';
-        if (!/[?&]charset=/i.test(gateway)) {
-          gateway += (gateway.includes('?') ? '&' : '?') + 'charset=utf-8';
-        }
+        // 优先 DOM 表单 POST（payParams），避免 HTML 转义弄坏 return_url / sign。
+        // 旧缓存页若仍走 payUrl GET，后端已兼容返回。
         const params = created.payParams;
-        if (!params || typeof params !== 'object') throw new Error('未返回支付参数');
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = gateway;
-        form.acceptCharset = 'utf-8';
-        form.style.display = 'none';
-        Object.keys(params).forEach((k) => {
-          const input = document.createElement('input');
-          input.type = 'hidden';
-          input.name = k;
-          input.value = String(params[k] ?? '');
-          form.appendChild(input);
-        });
-        document.body.appendChild(form);
-        form.submit();
-        return;
+        if (params && typeof params === 'object') {
+          let gateway = created.gateway || 'https://openapi.alipay.com/gateway.do?charset=utf-8';
+          if (!/[?&]charset=/i.test(gateway)) {
+            gateway += (gateway.includes('?') ? '&' : '?') + 'charset=utf-8';
+          }
+          const form = document.createElement('form');
+          form.method = 'POST';
+          form.action = gateway;
+          form.acceptCharset = 'utf-8';
+          form.style.display = 'none';
+          Object.keys(params).forEach((k) => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = k;
+            input.value = String(params[k] ?? '');
+            form.appendChild(input);
+          });
+          document.body.appendChild(form);
+          form.submit();
+          return;
+        }
+        if (created.payUrl) {
+          location.href = created.payUrl;
+          return;
+        }
+        throw new Error('未返回支付参数（请强制刷新页面后重试）');
       } catch (e) {
         hint.innerHTML = '<strong>下单失败：</strong>' + (e.message || e);
         btn.disabled = false;
