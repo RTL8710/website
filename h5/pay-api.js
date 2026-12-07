@@ -62,8 +62,31 @@ export async function listPlans(productType) {
   return data;
 }
 
-export function createWapOrder({ productType, planId, deviceID, returnUrl, quitUrl }) {
-  return call('create', { productType, planId, deviceID, returnUrl, quitUrl }, 25000);
+/** 浏览器下单端：手机网页 / 电脑网页。 */
+export function detectPayClient() {
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  if (/android|iphone|ipad|ipod|mobile|micromessenger/.test(ua)) return 'mobile_web';
+  return 'desktop_web';
+}
+
+export function createWapOrder({ productType, planId, deviceID, returnUrl, quitUrl, client, channel }) {
+  const payClient = client || detectPayClient();
+  // 电脑网站支付(page)需开放平台单独签约后再默认切；未显式传入时仍走手机网站(wap)，但 client 区分手机/电脑网页。
+  const payChannel = channel || 'wap';
+  return call(
+    'create',
+    {
+      productType,
+      planId,
+      deviceID,
+      returnUrl,
+      quitUrl,
+      client: payClient,
+      channel: payChannel,
+      userAgent: navigator.userAgent || '',
+    },
+    25000,
+  );
 }
 
 export function queryOrder(orderNo) {

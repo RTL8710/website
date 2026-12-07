@@ -5783,6 +5783,20 @@ function viewLicense() {
 // ───────── 支付管理（alipayPay /admin；鉴权=本区 Cognito admin 组，服务端校验） ─────────
 const PAY_PRODUCTS = { cloud_storage: '云回放', ai: 'AI 高级功能', '4g_traffic': '4G 流量' };
 const PAY_STATUS = { paid: '已付款', refunded: '已退款', pending: '待支付', closed: '已关闭' };
+const PAY_CLIENTS = {
+  app: 'App', android: '安卓', ios: 'iOS',
+  mobile_web: '手机网页', desktop_web: '电脑网页', pc: 'PC客户端',
+};
+const PAY_CHANNELS = { app: 'App支付', wap: '手机网站', page: '电脑网站' };
+function payClientLabel(o) {
+  const c = String((o && o.client) || '').toLowerCase();
+  if (PAY_CLIENTS[c]) return PAY_CLIENTS[c];
+  const ch = String((o && o.channel) || '').toLowerCase();
+  if (ch === 'wap') return '手机网页';
+  if (ch === 'page') return '电脑网页';
+  if (ch === 'app') return 'App';
+  return c || '—';
+}
 const PAY_RANGES = [['today', '今天'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['month', '本月'], ['all', '全部']];
 
 /** 北京时间（UTC+8）口径的时间窗，返回 ISO from / to（含边界；all 为空串）。 */
@@ -5921,6 +5935,7 @@ async function exportPayCsv() {
     const cols = [
       ['orderNo', '订单号'], ['createdAt', '下单时间'], ['paidAt', '付款时间'], ['status', '状态'],
       ['productType', '商品类型'], ['subject', '商品'], ['totalAmount', '金额'], ['refundAmount', '已退款'],
+      ['client', '支付方式'], ['channel', '支付宝通道'],
       ['userLabel', '用户'], ['userID', 'userID'], ['deviceID', '设备'], ['tradeNo', '支付宝交易号'],
       ['provisionStatus', '4G 到账'],
     ];
@@ -5979,6 +5994,8 @@ function viewPayDetail() {
       kv('商品', o.subject || payProductLabel(o)),
       kv('状态', (PAY_STATUS[o.status] || o.status) + (Number(o.refundAmount || 0) > 0 ? `（已退 ${payMoney(o.refundAmount)}）` : '')),
       kv('金额', payMoney(o.totalAmount)),
+      kv('支付方式', payClientLabel(o)),
+      kv('支付宝通道', PAY_CHANNELS[String(o.channel || '').toLowerCase()] || o.channel || '—'),
       kv('用户', d.userLabel || ''),
       kv('userID', o.userID, true),
       kv('设备', o.deviceID, true),
@@ -6095,6 +6112,7 @@ function viewPay() {
           h('div', { class: 'logs-card-code' }, `${payMoney(o.totalAmount)} · ${o.subject || payProductLabel(o)}`),
           h('div', { class: 'logs-card-meta' },
             payStatusChip(o),
+            h('span', { class: 'logs-chip mute' }, fa('fa-mobile-screen'), ' ' + payClientLabel(o)),
             o.userLabel ? h('span', { class: 'logs-chip mute' }, fa('fa-user'), ' ' + o.userLabel) : null,
             o.deviceID ? h('span', { class: 'logs-chip mute copy', title: o.deviceID, onclick: (e) => { e.stopPropagation(); copyText(o.deviceID); } },
               fa('fa-microchip'), h('span', { class: 'clip' }, shortId(o.deviceID))) : null,
