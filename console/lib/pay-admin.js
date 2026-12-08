@@ -3,6 +3,9 @@
 import { payAdminUrl } from '../config.js';
 import { currentIdToken, refreshIdToken } from './auth.js';
 
+const LOG = (...a) => console.log('[ahs-pay][pay-admin]', ...a);
+const WARN = (...a) => console.warn('[ahs-pay][pay-admin]', ...a);
+
 export class PayAdminError extends Error {
   constructor(code, message) {
     super(message || code);
@@ -11,25 +14,43 @@ export class PayAdminError extends Error {
 }
 
 async function post(token, body) {
-  const r = await fetch(payAdminUrl(), {
+  const url = payAdminUrl();
+  LOG('POST', url, { action: body.action, keys: Object.keys(body) });
+  const r = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     body: JSON.stringify(body),
   });
   let j = {};
-  try { j = await r.json(); } catch (_) {}
+  try { j = await r.json(); } catch (e) {
+    WARN('response JSON parse failed', e);
+  }
+  LOG('POST response', {
+    status: r.status,
+    ok: j && j.ok,
+    code: j && j.code,
+    message: j && j.message,
+    orderNo: j && j.orderNo,
+    hasPayParams: !!(j && j.payParams),
+    payParamKeys: j && j.payParams ? Object.keys(j.payParams) : [],
+    gateway: j && j.gateway,
+    channel: j && j.channel,
+    planCount: j && j.plans ? j.plans.length : undefined,
+  });
   return { status: r.status, body: j };
 }
 
-/** action: listOrders | stats | orderDetail | refund | 4gPending | 4gDone | getConfig | setTrialDays；业务失败（ok:false）抛 PayAdminError。 */
+/** action: listOrders | stats | orderDetail | refund | 4gPending | 4gDone | getConfig | setTrialDays | grant | createOrder | listPlans | listEntitlements */
 export async function payAdmin(action, params = {}) {
   if (!payAdminUrl()) throw new PayAdminError('NO_ENDPOINT', '当前区域未配置支付管理接口');
   const body = Object.assign({ action }, params);
+  LOG('payAdmin call', action, params);
   let token = currentIdToken() || await refreshIdToken();
   if (!token) throw new PayAdminError('NO_TOKEN', '登录已失效，请重新登录');
+  LOG('token present', !!token, 'len', token ? token.length : 0);
   let res = await post(token, body);
-  // idToken 过期，或刚被加入 admin 组（旧 token 不含组声明）→ 换新 token 重试一次
   if (res.status === 403) {
+    WARN('403, refresh token and retry');
     token = await refreshIdToken();
     if (token) res = await post(token, body);
   }
@@ -38,6 +59,7 @@ export async function payAdmin(action, params = {}) {
   }
   const b = res.body || {};
   if (res.status >= 400 || b.ok === false) {
+    WARN('payAdmin business/http error', res.status, b);
     throw new PayAdminError(b.code || 'HTTP_' + res.status, b.message || b.code || 'HTTP ' + res.status);
   }
   return b;

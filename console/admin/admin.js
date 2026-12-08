@@ -20,8 +20,8 @@ import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object }
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
-import { payAdmin } from '../lib/pay-admin.js';
-import { openAlipayCheckout } from '../lib/alipay-form.js';
+import { payAdmin } from '../lib/pay-admin.js?v=20261208log';
+import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261208log';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
@@ -6364,17 +6364,23 @@ async function createProxyOrder() {
   const deviceID = String(px.deviceID || '').trim();
   const productType = px.productType || 'cloud_storage';
   const planId = px.planId;
-  if (!user) { toast('请填写手机号或 Cognito sub', 'err'); return; }
-  if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); return; }
-  if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); return; }
-  if (px.busy) return;
+  console.log('[ahs-pay][proxy] createProxyOrder click', {
+    user, deviceID, productType, planId,
+    plansLoaded: Array.isArray(px.plans) ? px.plans.length : px.plans,
+    busy: px.busy,
+    region: getRegion(),
+  });
+  if (!user) { toast('请填写手机号或 Cognito sub', 'err'); console.warn('[ahs-pay][proxy] abort: no user'); return; }
+  if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); console.warn('[ahs-pay][proxy] abort: no planId'); return; }
+  if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); console.warn('[ahs-pay][proxy] abort: no deviceID'); return; }
+  if (px.busy) { console.warn('[ahs-pay][proxy] abort: busy'); return; }
   px.busy = true;
   px.pendingPay = null;
   render();
   try {
     const returnUrl = new URL(location.href.split('#')[0]);
     returnUrl.searchParams.set('payDone', '1');
-    const r = await payAdmin('createOrder', {
+    const payload = {
       user,
       deviceID,
       productType,
@@ -6382,12 +6388,29 @@ async function createProxyOrder() {
       channel: 'page',
       client: 'desktop_web',
       returnUrl: returnUrl.toString(),
+    };
+    console.log('[ahs-pay][proxy] createOrder request', payload);
+    const r = await payAdmin('createOrder', payload);
+    console.log('[ahs-pay][proxy] createOrder response', {
+      ok: r.ok,
+      orderNo: r.orderNo,
+      channel: r.channel,
+      gateway: r.gateway,
+      hasPayParams: !!r.payParams,
+      payParamKeys: r.payParams ? Object.keys(r.payParams) : [],
+      totalAmount: r.totalAmount,
+      raw: r,
     });
     if (!r.payParams) throw new Error('未返回支付参数');
     px.lastOrderNo = r.orderNo || '';
     px.pendingPay = { gateway: r.gateway, payParams: r.payParams, orderNo: r.orderNo || '' };
+    console.log('[ahs-pay][proxy] pendingPay ready', {
+      orderNo: px.pendingPay.orderNo,
+      gateway: px.pendingPay.gateway,
+    });
     toast(`订单已创建 ${r.orderNo || ''}，请点「打开支付宝收银台」`);
   } catch (e) {
+    console.error('[ahs-pay][proxy] createOrder failed', e && e.code, e && e.message, e);
     toast('下单失败：' + payErr(e), 'err');
   } finally {
     px.busy = false;
@@ -6398,11 +6421,26 @@ async function createProxyOrder() {
 function openProxyAlipay() {
   ensurePayExtras();
   const pay = state.pay.proxy.pendingPay;
+  console.log('[ahs-pay][proxy] openProxyAlipay click', {
+    hasPending: !!pay,
+    orderNo: pay && pay.orderNo,
+    gateway: pay && pay.gateway,
+    payParamKeys: pay && pay.payParams ? Object.keys(pay.payParams) : [],
+  });
   if (!pay || !pay.payParams) {
     toast('请先创建订单', 'err');
+    console.warn('[ahs-pay][proxy] abort open: no pendingPay');
     return;
   }
-  const ok = openAlipayCheckout({ gateway: pay.gateway, payParams: pay.payParams });
+  let ok = false;
+  try {
+    ok = openAlipayCheckout({ gateway: pay.gateway, payParams: pay.payParams });
+  } catch (e) {
+    console.error('[ahs-pay][proxy] openAlipayCheckout threw', e);
+    toast('打开支付宝异常：' + ((e && e.message) || e), 'err');
+    return;
+  }
+  console.log('[ahs-pay][proxy] openAlipayCheckout result', ok);
   if (!ok) {
     toast('无法打开支付宝，请检查是否拦截了弹窗', 'err');
     return;
