@@ -6275,8 +6275,8 @@ function viewPay() {
         statCard('fa-rotate-left', '退款', s ? payMoney(s.refundAmount) : '…', num(s && s.refundCount) + ' 笔'),
         statCard('fa-sack-dollar', '净收入', s ? payMoney(s.netAmount) : '…', '收入 − 退款'),
         statCard('fa-gift', '免费试用', (() => {
-          const d = p.config && p.config.trialDays ? Number(p.config.trialDays.cloud_storage) : null;
-          return d == null ? '点此配置' : (d > 0 ? d + ' 天' : '已关闭');
+          const d = p.config && p.config.trialDays ? p.config.trialDays.cloud_storage : null;
+          return d == null || d === '' ? '点此配置' : trialDaysLabel(d);
         })(), '绑机自动发放', {
           on: p.sub === 'trial',
           onclick: async () => { p.sub = 'trial'; p.config = null; render(); await reloadPay(); },
