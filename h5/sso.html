@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>登录中 · 安海视</title>
+  <link rel="stylesheet" href="./styles.css?v=20261208sso" />
+</head>
+<body>
+  <div class="shell">
+    <main class="wrap" style="padding-top:48px">
+      <section class="card" style="padding:18px 16px;text-align:center">
+        <p class="lead" id="hint" style="margin:0">正在同步 App 登录状态…</p>
+      </section>
+    </main>
+  </div>
+  <script>
+    // App WebView 免登桥：从 URL hash 写入与 H5 同 Client 的 Cognito localStorage，再跳转收银台。
+    // hash 不进服务端日志；写完立刻清掉。
+    (function () {
+      const hint = document.getElementById('hint');
+      function fail(msg) {
+        hint.innerHTML = '<strong>同步失败：</strong>' + msg +
+          ' <a href="./login.html">改用账号密码登录</a>';
+      }
+      try {
+        const hash = (location.hash || '').replace(/^#/, '');
+        const q = new URLSearchParams(hash);
+        const idToken = q.get('id_token') || '';
+        const accessToken = q.get('access_token') || '';
+        const refreshToken = q.get('refresh_token') || '';
+        const username = (q.get('username') || '').trim();
+        const clientId = (q.get('client_id') || '').trim();
+        let region = (q.get('region') || 'ap').trim();
+        if (region === 'cn') region = 'ap';
+        const next = q.get('next') || './plans.html';
+
+        // 清 hash，避免分享/截图残留
+        try {
+          history.replaceState(null, '', location.pathname + location.search);
+        } catch (_) {}
+
+        if (!idToken || !accessToken || !username || !clientId) {
+          fail('缺少登录凭证');
+          return;
+        }
+        if (!['ap', 'us', 'eu'].includes(region)) {
+          fail('区域无效');
+          return;
+        }
+
+        const prefix = 'CognitoIdentityServiceProvider.' + clientId + '.';
+        localStorage.setItem('dv_region', region);
+        localStorage.setItem(prefix + 'LastAuthUser', username);
+        localStorage.setItem(prefix + username + '.idToken', idToken);
+        localStorage.setItem(prefix + username + '.accessToken', accessToken);
+        if (refreshToken) {
+          localStorage.setItem(prefix + username + '.refreshToken', refreshToken);
+        }
+        localStorage.setItem(prefix + username + '.clockDrift', '0');
+
+        hint.textContent = '登录已同步，正在进入支付…';
+        location.replace(next);
+      } catch (e) {
+        fail((e && e.message) || String(e));
+      }
+    })();
+  </script>
+</body>
+</html>
