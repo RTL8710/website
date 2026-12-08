@@ -6190,18 +6190,18 @@ function viewPay4g() {
 }
 
 async function refreshGrantEntitlements() {
+  ensurePayExtras();
   const g = state.pay.grant;
-  if (!g.user.trim() && !g.deviceID.trim()) {
+  const user = String(g.user || '').trim();
+  const deviceID = String(g.deviceID || '').trim();
+  if (!user && !deviceID) {
     toast('请先填写用户或设备 ID', 'err');
     return;
   }
   g.busy = true;
   render();
   try {
-    const r = await payAdmin('listEntitlements', {
-      user: g.user.trim(),
-      deviceID: g.deviceID.trim(),
-    });
+    const r = await payAdmin('listEntitlements', { user, deviceID });
     state.pay.grantEnts = r.entitlements || [];
     toast(`已加载 ${state.pay.grantEnts.length} 条权益`);
   } catch (e) {
@@ -6213,12 +6213,13 @@ async function refreshGrantEntitlements() {
 }
 
 function askPayGrant() {
+  ensurePayExtras();
   const g = state.pay.grant;
-  const user = g.user.trim();
-  const deviceID = g.deviceID.trim();
-  const productType = g.productType;
+  const user = String(g.user || '').trim();
+  const deviceID = String(g.deviceID || '').trim();
+  const productType = g.productType || 'cloud_storage';
   const days = Number(g.days);
-  const reason = g.reason.trim() || '客服赠送';
+  const reason = String(g.reason || '').trim() || '客服赠送';
   if (!user) { toast('请填写手机号或 Cognito sub', 'err'); return; }
   if (!(days > 0)) { toast('天数须大于 0', 'err'); return; }
   if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); return; }
@@ -6246,74 +6247,119 @@ function askPayGrant() {
   render();
 }
 
+function ensurePayExtras() {
+  const p = state.pay;
+  if (!p.grant || typeof p.grant !== 'object') {
+    p.grant = { user: '', deviceID: '', productType: 'cloud_storage', days: '30', reason: '', busy: false };
+  } else {
+    if (p.grant.user == null) p.grant.user = '';
+    if (p.grant.deviceID == null) p.grant.deviceID = '';
+    if (!p.grant.productType) p.grant.productType = 'cloud_storage';
+    if (p.grant.days == null || p.grant.days === '') p.grant.days = '30';
+    if (p.grant.reason == null) p.grant.reason = '';
+    if (typeof p.grant.busy !== 'boolean') p.grant.busy = false;
+  }
+  if (!p.proxy || typeof p.proxy !== 'object') {
+    p.proxy = {
+      user: '', deviceID: '', productType: 'cloud_storage', planId: '',
+      plans: null, busy: false, lastOrderNo: '',
+    };
+  }
+}
+
 function viewPayGrant() {
+  ensurePayExtras();
   const p = state.pay;
   const g = p.grant;
-  const field = (label, child) => h('div', { class: 'admin-field', style: { minWidth: '200px', flex: '1' } },
-    h('label', {}, label), child);
-  const productSel = h('select', {
-    onchange: (ev) => { g.productType = ev.target.value; render(); },
-  }, ...Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', {
+  const ents = Array.isArray(p.grantEnts) ? p.grantEnts : null;
+  const productOpts = Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', {
     value: v, selected: g.productType === v,
-  }, l)));
-  const ents = p.grantEnts;
-  return h('div', { class: 'glass pay-trial-panel' },
+  }, l));
+  const entRows = ents && ents.length
+    ? ents.map((e) => h('tr', {},
+      h('td', {}, PAY_PRODUCTS[e.productType] || e.productType || '—'),
+      h('td', {}, e.status || '—'),
+      h('td', { class: 'mono', title: e.deviceID || '' }, shortId(e.deviceID || '—')),
+      h('td', {}, e.expireAt ? fmt(e.expireAt) : '—'),
+      h('td', {
+        class: 'mono', title: e.id || '', style: { cursor: 'pointer' },
+        onclick: () => copyText(e.id || ''),
+      }, shortId(e.id || '—')),
+    ))
+    : null;
+  return h('div', { class: 'glass admin-panel pay-trial-panel' },
     h('div', { class: 'pay-trial-title' }, '手动赠送权益'),
     h('div', { class: 'pay-trial-sub' },
-      '按手机号或 Cognito sub 给指定设备补发云回放 / AI / 4G 天数。不走支付宝，立即生效，写入 ADMIN# 审计单。'),
-    h('div', { class: 'logs-dock', style: { flexWrap: 'wrap', gap: '10px', marginTop: '12px' } },
-      field('用户（手机号 / sub）', h('input', {
-        value: g.user, placeholder: '138… 或 UUID',
-        oninput: (ev) => { g.user = ev.target.value; },
-      })),
-      field('设备 ID（AI 可空）', h('input', {
-        value: g.deviceID, placeholder: 'device uuid',
-        oninput: (ev) => { g.deviceID = ev.target.value; },
-      })),
-      field('商品', productSel),
-      field('天数', h('input', {
-        type: 'number', min: '1', value: g.days,
-        oninput: (ev) => { g.days = ev.target.value; },
-      })),
-      field('原因', h('input', {
-        value: g.reason, placeholder: '客服赠送 / 补偿…',
-        oninput: (ev) => { g.reason = ev.target.value; },
-      })),
+      '按手机号或 Cognito sub 给指定设备补发云回放 / AI / 4G 天数。不走支付宝，立即生效，并写入 ADMIN# 审计单。'),
+    h('div', { class: 'admin-form' },
+      h('div', { class: 'admin-field' },
+        h('label', {}, '用户（手机号 / sub）'),
+        h('input', {
+          value: g.user, placeholder: '13800138000 或 UUID',
+          oninput: (ev) => { g.user = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '设备 ID（AI 可空）'),
+        h('input', {
+          value: g.deviceID, placeholder: 'device uuid',
+          oninput: (ev) => { g.deviceID = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '商品'),
+        h('select', {
+          onchange: (ev) => { g.productType = ev.target.value; render(); },
+        }, ...productOpts),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '天数'),
+        h('input', {
+          type: 'number', min: '1', value: String(g.days),
+          oninput: (ev) => { g.days = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field span2' },
+        h('label', {}, '原因'),
+        h('input', {
+          value: g.reason, placeholder: '客服赠送 / 补偿…',
+          oninput: (ev) => { g.reason = ev.target.value; },
+        }),
+      ),
     ),
-    h('div', { class: 'logs-dock', style: { marginTop: '10px', gap: '8px' } },
+    h('div', { class: 'admin-toolbar', style: { marginTop: '14px' } },
       h('button', {
-        class: 'gbtn btn-sm primary', disabled: g.busy,
+        class: 'gbtn primary', disabled: !!g.busy,
+        type: 'button',
         onclick: () => askPayGrant(),
-      }, fa('fa-gift'), ' 赠送'),
+      }, fa('fa-gift'), ' 确认赠送'),
       h('button', {
-        class: 'gbtn btn-sm', disabled: g.busy,
+        class: 'gbtn', disabled: !!g.busy,
+        type: 'button',
         onclick: () => refreshGrantEntitlements(),
       }, fa('fa-magnifying-glass'), ' 查当前权益'),
     ),
     ents == null
-      ? h('div', { class: 'faint', style: { marginTop: '12px' } }, '可点「查当前权益」核对到期时间')
+      ? h('div', { class: 'faint', style: { marginTop: '12px' } }, '填写用户或设备后可点「查当前权益」核对到期时间')
       : (!ents.length
         ? h('div', { class: 'faint', style: { marginTop: '12px' } }, '暂无匹配权益')
-        : h('div', { class: 'glass agora-table-wrap', style: { marginTop: '12px' } },
+        : h('div', { class: 'admin-table-wrap', style: { marginTop: '12px' } },
           h('table', { class: 'admin-table' },
             h('thead', {}, h('tr', {},
-              h('th', {}, '商品'), h('th', {}, '状态'), h('th', {}, '设备'), h('th', {}, '到期'), h('th', {}, 'ID'))),
-            h('tbody', {}, ...ents.map((e) => h('tr', {},
-              h('td', {}, PAY_PRODUCTS[e.productType] || e.productType),
-              h('td', {}, e.status || '—'),
-              h('td', { class: 'mono', title: e.deviceID }, shortId(e.deviceID || '—')),
-              h('td', {}, e.expireAt ? fmt(e.expireAt) : '—'),
-              h('td', { class: 'mono', title: e.id, style: { cursor: 'pointer' }, onclick: () => copyText(e.id) }, shortId(e.id)),
-            ))),
-          ))),
+              h('th', {}, '商品'), h('th', {}, '状态'), h('th', {}, '设备'),
+              h('th', {}, '到期'), h('th', {}, 'ID'))),
+            h('tbody', {}, ...entRows),
+          ),
+        )),
   );
 }
 
 function askPayProxy() {
+  ensurePayExtras();
   const px = state.pay.proxy;
-  const user = px.user.trim();
-  const deviceID = px.deviceID.trim();
-  const productType = px.productType;
+  const user = String(px.user || '').trim();
+  const deviceID = String(px.deviceID || '').trim();
+  const productType = px.productType || 'cloud_storage';
   const planId = px.planId;
   if (!user) { toast('请填写手机号或 Cognito sub', 'err'); return; }
   if (!planId) { toast('请选择套餐', 'err'); return; }
@@ -6364,61 +6410,72 @@ function askPayProxy() {
 }
 
 function viewPayProxy() {
+  ensurePayExtras();
   const p = state.pay;
   const px = p.proxy;
-  const field = (label, child) => h('div', { class: 'admin-field', style: { minWidth: '200px', flex: '1' } },
-    h('label', {}, label), child);
-  const productSel = h('select', {
-    onchange: async (ev) => {
-      px.productType = ev.target.value;
-      px.planId = '';
-      px.plans = null;
-      render();
-      await reloadPay();
-    },
-  }, ...Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', {
-    value: v, selected: px.productType === v,
-  }, l)));
   const plans = px.plans;
+  const productOpts = Object.entries(PAY_PRODUCTS).map(([v, l]) => h('option', {
+    value: v, selected: px.productType === v,
+  }, l));
   const planOpts = !(plans && plans.length)
     ? [h('option', { value: '' }, plans == null ? '加载套餐…' : '暂无套餐')]
     : plans.map((pl) => h('option', {
       value: pl.id, selected: px.planId === pl.id,
     }, `${pl.title || pl.id} · ¥${pl.priceYuan}${pl.testOnly ? '（测试）' : ''}`));
-  const planSel = h('select', {
-    disabled: !plans || !plans.length,
-    onchange: (ev) => { px.planId = ev.target.value; render(); },
-  }, ...planOpts);
   const selected = (plans || []).find((pl) => pl.id === px.planId);
-  return h('div', { class: 'glass pay-trial-panel' },
-    h('div', { class: 'pay-trial-title' }, '代用户支付宝下单'),
+  return h('div', { class: 'glass admin-panel pay-trial-panel' },
+    h('div', { class: 'pay-trial-title' }, '手动支付 · 代用户下单'),
     h('div', { class: 'pay-trial-sub' },
       '以目标用户身份创建电脑网站支付订单，新窗口打开支付宝；付完后权益发放到该用户账号 / 设备。'),
-    h('div', { class: 'logs-dock', style: { flexWrap: 'wrap', gap: '10px', marginTop: '12px' } },
-      field('用户（手机号 / sub）', h('input', {
-        value: px.user, placeholder: '138… 或 UUID',
-        oninput: (ev) => { px.user = ev.target.value; },
-      })),
-      field('设备 ID（AI 可空）', h('input', {
-        value: px.deviceID, placeholder: 'device uuid',
-        oninput: (ev) => { px.deviceID = ev.target.value; },
-      })),
-      field('商品', productSel),
-      field('套餐', planSel),
+    h('div', { class: 'admin-form' },
+      h('div', { class: 'admin-field' },
+        h('label', {}, '用户（手机号 / sub）'),
+        h('input', {
+          value: px.user || '', placeholder: '13800138000 或 UUID',
+          oninput: (ev) => { px.user = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '设备 ID（AI 可空）'),
+        h('input', {
+          value: px.deviceID || '', placeholder: 'device uuid',
+          oninput: (ev) => { px.deviceID = ev.target.value; },
+        }),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '商品'),
+        h('select', {
+          onchange: async (ev) => {
+            px.productType = ev.target.value;
+            px.planId = '';
+            px.plans = null;
+            render();
+            await reloadPay();
+          },
+        }, ...productOpts),
+      ),
+      h('div', { class: 'admin-field' },
+        h('label', {}, '套餐'),
+        h('select', {
+          disabled: !plans || !plans.length,
+          onchange: (ev) => { px.planId = ev.target.value; render(); },
+        }, ...planOpts),
+      ),
     ),
     selected
-      ? h('div', { class: 'faint', style: { marginTop: '8px' } },
+      ? h('div', { class: 'faint', style: { marginTop: '10px' } },
         `已选：${selected.title || selected.id} · ${payMoney(selected.priceYuan)}`
           + (selected.months ? ` · ${selected.months} 月` : '')
           + (selected.quotaMB ? ` · ${selected.quotaMB} MB` : ''))
       : null,
-    h('div', { class: 'logs-dock', style: { marginTop: '10px', gap: '8px' } },
+    h('div', { class: 'admin-toolbar', style: { marginTop: '14px' } },
       h('button', {
-        class: 'gbtn btn-sm primary', disabled: px.busy || !px.planId,
+        class: 'gbtn primary', type: 'button',
+        disabled: !!px.busy || !px.planId,
         onclick: () => askPayProxy(),
       }, fa('fa-yen-sign'), ' 创建并打开支付宝'),
       h('button', {
-        class: 'gbtn btn-sm', disabled: px.busy,
+        class: 'gbtn', type: 'button', disabled: !!px.busy,
         onclick: () => reloadPay(),
       }, fa('fa-rotate'), ' 刷新套餐'),
     ),
@@ -6440,6 +6497,7 @@ function viewPayProxy() {
 }
 
 function viewPay() {
+  ensurePayExtras();
   const p = state.pay;
   const s = (p.stats && p.stats.summary) || null;
   const num = (v) => (s ? String(v) : '…');
@@ -6524,79 +6582,99 @@ function viewPay() {
   ) : null;
 
   const rangeLabel = (PAY_RANGES.find(([v]) => v === p.range) || ['', ''])[1];
+  const goPaySub = async (sub) => {
+    try {
+      ensurePayExtras();
+      p.sub = sub;
+      if (sub === 'trial') p.config = null;
+      if (sub === '4g') p.fourG = null;
+      if (sub === 'proxy') p.proxy.plans = null;
+      render();
+      await reloadPay();
+    } catch (e) {
+      console.error('[pay] goPaySub', sub, e);
+      toast('打开失败：' + payErr(e), 'err');
+    }
+  };
+  let subPanel = null;
+  try {
+    if (p.sub === 'trial') subPanel = viewPayTrial();
+    else if (p.sub === '4g') subPanel = viewPay4g();
+    else if (p.sub === 'grant') subPanel = viewPayGrant();
+    else if (p.sub === 'proxy') subPanel = viewPayProxy();
+    else subPanel = trend;
+  } catch (e) {
+    console.error('[pay] subPanel', p.sub, e);
+    subPanel = h('div', { class: 'glass admin-panel' },
+      h('div', { class: 'pay-trial-title' }, '页面渲染失败'),
+      h('div', { class: 'pay-trial-sub' }, String((e && e.message) || e)),
+      h('button', { class: 'gbtn', type: 'button', onclick: () => goPaySub('orders') }, '返回订单'),
+    );
+  }
+  const showOrders = p.sub === 'orders';
   return h('div', { class: 'users-page logs-page' },
-    h('div', { class: 'glass logs-hero' },
+    // 操作条置顶：点「手动赠送」后表单紧跟下方，避免误以为无反应
+    h('div', { class: 'glass logs-dock' },
+      h('button', {
+        class: 'gbtn btn-sm' + (p.sub === 'grant' ? ' primary' : ''),
+        type: 'button',
+        onclick: () => goPaySub('grant'),
+      }, fa('fa-gift'), ' 手动赠送'),
+      h('button', {
+        class: 'gbtn btn-sm' + (p.sub === 'proxy' ? ' primary' : ''),
+        type: 'button',
+        onclick: () => goPaySub('proxy'),
+      }, fa('fa-credit-card'), ' 手动支付'),
+      h('button', {
+        class: 'gbtn btn-sm' + (showOrders ? ' primary' : ''),
+        type: 'button',
+        onclick: () => goPaySub('orders'),
+      }, fa('fa-receipt'), ' 订单列表'),
+      h('button', {
+        class: 'gbtn btn-sm' + (p.sub === 'trial' ? ' primary' : ''),
+        type: 'button',
+        onclick: () => goPaySub('trial'),
+      }, fa('fa-gift'), ' 免费试用'),
+      h('button', {
+        class: 'gbtn btn-sm' + (p.sub === '4g' ? ' primary' : ''),
+        type: 'button',
+        onclick: () => goPaySub('4g'),
+      }, fa('fa-sim-card'), ' 4G 到账'),
+    ),
+    !showOrders ? subPanel : null,
+    showOrders ? h('div', { class: 'glass logs-hero' },
       h('div', {},
         h('div', { class: 'logs-kicker' }, 'PAYMENTS · ' + getRegion().toUpperCase()),
         h('h1', {}, '支付订单'),
-        h('div', { class: 'logs-hero-sub' }, '支付宝订单、退款、试用、4G 到账；右侧可「手动赠送」或「手动支付（代下单）」'),
+        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总、退款；顶部可「手动赠送」或「手动支付」'),
         h('div', { class: 'logs-hero-meta' },
           chip(rangeLabel),
           ...byProduct.map(([k, v]) => chip(`${PAY_PRODUCTS[k] || k} ${payMoney(v.amount)} / ${v.count} 笔`))),
       ),
       h('div', { class: 'logs-source-grid' },
-        statCard('fa-yen-sign', '收入', s ? payMoney(s.paidAmount) : '…', num(s && s.paidCount) + ' 笔', { on: p.sub === 'orders', onclick: () => { p.sub = 'orders'; render(); } }),
+        statCard('fa-yen-sign', '收入', s ? payMoney(s.paidAmount) : '…', num(s && s.paidCount) + ' 笔', { on: true }),
         statCard('fa-rotate-left', '退款', s ? payMoney(s.refundAmount) : '…', num(s && s.refundCount) + ' 笔'),
         statCard('fa-sack-dollar', '净收入', s ? payMoney(s.netAmount) : '…', '收入 − 退款'),
         statCard('fa-gift', '免费试用', (() => {
           const d = p.config && p.config.trialDays ? p.config.trialDays.cloud_storage : null;
-          return d == null || d === '' ? '点此配置' : trialDaysLabel(d);
-        })(), '绑机自动发放', {
-          on: p.sub === 'trial',
-          onclick: async () => { p.sub = 'trial'; p.config = null; render(); await reloadPay(); },
-        }),
-        statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '点此处理', {
-          on: p.sub === '4g',
-          onclick: async () => { p.sub = '4g'; p.fourG = null; render(); await reloadPay(); },
-        }),
-        statCard('fa-hand-holding-heart', '手动赠送', '补发天数', '不走支付宝', {
-          on: p.sub === 'grant',
-          onclick: async () => { p.sub = 'grant'; render(); await reloadPay(); },
-        }),
-        statCard('fa-credit-card', '手动支付', '代用户下单', '拉起支付宝', {
-          on: p.sub === 'proxy',
-          onclick: async () => { p.sub = 'proxy'; p.proxy.plans = null; render(); await reloadPay(); },
-        }),
+          return d == null || d === '' ? '点上方配置' : trialDaysLabel(d);
+        })(), '绑机自动发放', { onclick: () => goPaySub('trial') }),
+        statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '点上方处理', { onclick: () => goPaySub('4g') }),
+        statCard('fa-gift', '手动赠送', '补发天数', '不走支付宝', { onclick: () => goPaySub('grant') }),
+        statCard('fa-credit-card', '手动支付', '代用户下单', '拉起支付宝', { onclick: () => goPaySub('proxy') }),
       ),
-    ),
-    // 常驻操作条：避免统计卡片被挤到屏外时找不到入口
-    h('div', { class: 'glass logs-dock' },
-      h('button', {
-        class: 'gbtn btn-sm' + (p.sub === 'grant' ? ' primary' : ''),
-        onclick: async () => { p.sub = 'grant'; render(); await reloadPay(); },
-      }, fa('fa-hand-holding-heart'), ' 手动赠送'),
-      h('button', {
-        class: 'gbtn btn-sm' + (p.sub === 'proxy' ? ' primary' : ''),
-        onclick: async () => { p.sub = 'proxy'; p.proxy.plans = null; render(); await reloadPay(); },
-      }, fa('fa-credit-card'), ' 手动支付'),
-      p.sub === 'orders' ? null : h('button', {
-        class: 'gbtn btn-sm',
-        onclick: () => { p.sub = 'orders'; render(); reloadPay(); },
-      }, fa('fa-receipt'), ' 订单列表'),
-    ),
-    p.sub === 'orders' ? h('div', { class: 'glass logs-dock' },
+    ) : null,
+    showOrders ? h('div', { class: 'glass logs-dock' },
       h('div', { class: 'logs-search' }, fa('fa-magnifying-glass'), search),
       rangeSel, statusSel, productSel,
       h('button', { class: 'gbtn btn-sm', disabled: p.busy, onclick: () => reloadPay() }, fa('fa-rotate'), ' ' + t('refresh')),
       h('button', { class: 'gbtn btn-sm', disabled: p.exporting, onclick: () => exportPayCsv() }, fa('fa-file-csv'), p.exporting ? ' 导出中…' : ' 导出 CSV'),
     ) : null,
-    (p.sub === 'trial' || p.sub === '4g' || p.sub === 'grant' || p.sub === 'proxy')
-      ? h('div', { class: 'glass logs-dock' },
-        h('button', {
-          class: 'gbtn btn-sm',
-          disabled: p.busy || p.configBusy || p.grant.busy || p.proxy.busy,
-          onclick: () => reloadPay(),
-        }, fa('fa-rotate'), ' ' + t('refresh')),
-      )
-      : null,
     p.err && p.err.indexOf('权限') >= 0 ? h('div', { class: 'glass logs-dock' }, fa('fa-lock'), ' ' + p.err) : null,
-    p.sub === 'trial' ? viewPayTrial()
-      : (p.sub === '4g' ? viewPay4g()
-        : (p.sub === 'grant' ? viewPayGrant()
-          : (p.sub === 'proxy' ? viewPayProxy() : trend))),
-    p.sub === 'orders' ? viewPayDetail() : null,
-    p.sub === 'orders' ? stream : null,
-    p.sub === 'orders' ? pager : null,
+    showOrders ? subPanel : null,
+    showOrders ? viewPayDetail() : null,
+    showOrders ? stream : null,
+    showOrders ? pager : null,
   );
 }
 
