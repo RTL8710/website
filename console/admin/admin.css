@@ -1562,3 +1562,71 @@ html[data-theme="light"] .agora-proj-row:hover td{background:rgba(15,23,42,.025)
 .rec-play-overlay.has-thumb{background:rgba(4,6,10,.55)}
 .rec-play-cover{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#05070b;z-index:0}
 .rec-play-overlay.has-thumb .rec-play-spin,.rec-play-overlay.has-thumb > div:not(.rec-play-spin){position:relative;z-index:1}
+
+/* 支付 · 免费试用时长：深色玻璃下拉，与 OLED 主题一致 */
+.pay-trial-panel{padding:18px 18px 16px;margin-top:12px}
+.pay-trial-panel > .pay-trial-title{
+  font-size:15px;font-weight:780;letter-spacing:-.01em;margin-bottom:6px;color:var(--text-hi)
+}
+.pay-trial-panel > .pay-trial-sub{
+  font-size:12px;line-height:1.55;color:var(--text-lo);margin-bottom:14px
+}
+.pay-trial-list{display:grid;gap:10px}
+.pay-trial-row{
+  display:flex;flex-wrap:wrap;gap:12px;align-items:center;
+  padding:14px 14px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(255,255,255,.045),rgba(255,255,255,.02));
+  border:1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  transition:border-color .15s, box-shadow .15s, background .15s
+}
+.pay-trial-row:hover{
+  border-color:var(--acc-soft-bd);
+  box-shadow:0 0 0 1px rgba(45,212,191,.06) inset
+}
+.pay-trial-row-meta{flex:1 1 200px;min-width:160px}
+.pay-trial-row-meta .t{font-size:13.5px;font-weight:720;color:var(--text-hi)}
+.pay-trial-row-meta .h{font-size:11.5px;margin-top:3px;color:var(--text-lo);line-height:1.45}
+.pay-trial-row-ctrl{display:flex;align-items:center;gap:10px;flex:none}
+.pay-trial-select-wrap{position:relative;display:inline-flex;align-items:center}
+.pay-trial-select-wrap::after{
+  content:"";position:absolute;right:12px;top:50%;width:8px;height:8px;
+  border-right:1.5px solid var(--text-md);border-bottom:1.5px solid var(--text-md);
+  transform:translateY(-65%) rotate(45deg);pointer-events:none;opacity:.75
+}
+.pay-trial-select{
+  appearance:none;-webkit-appearance:none;-moz-appearance:none;
+  height:38px;min-width:148px;padding:0 34px 0 14px;border-radius:12px;
+  border:1px solid var(--border);
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.06), rgba(255,255,255,.02)),
+    var(--input-bg, rgba(10,14,20,.92));
+  color:var(--text-hi);font:inherit;font-size:13px;font-weight:650;
+  letter-spacing:.01em;cursor:pointer;outline:none;
+  box-shadow:0 1px 0 rgba(255,255,255,.04) inset;
+  transition:border-color .15s, box-shadow .15s, background .15s, color .15s
+}
+.pay-trial-select:hover{
+  border-color:var(--acc-soft-bd);
+  color:var(--text-hi)
+}
+.pay-trial-select:focus{
+  border-color:rgba(45,212,191,.55);
+  box-shadow:0 0 0 3px rgba(45,212,191,.14), 0 1px 0 rgba(255,255,255,.04) inset
+}
+.pay-trial-select:disabled{
+  opacity:.55;cursor:not-allowed
+}
+.pay-trial-select option{
+  background:#0d1117;color:var(--text-hi)
+}
+.pay-trial-chip{
+  display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;
+  font-size:11px;font-weight:720;letter-spacing:.02em;
+  background:var(--acc-soft);border:1px solid var(--acc-soft-bd);color:var(--accent)
+}
+.pay-trial-chip.is-off{
+  background:rgba(255,255,255,.04);border-color:var(--border);color:var(--text-lo)
+}
+.pay-trial-chip.is-forever{
+  background:rgba(96,165,250,.12);border-color:rgba(96,165,250,.28);color:#93c5fd
+}

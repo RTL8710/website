@@ -6115,19 +6115,22 @@ function viewPayTrial() {
     ['ai', 'AI 高级功能', '默认关闭；设为有限期或永久后，绑机申领才会发放'],
     ['4g_traffic', '4G 流量', '默认关闭（流量一般走付费套餐）'],
   ];
-  return h('div', { class: 'glass', style: { padding: '16px 18px', marginTop: '12px' } },
-    h('div', { style: { fontWeight: 700, marginBottom: '6px' } }, '新用户免费订阅时长'),
-    h('div', { class: 'faint', style: { fontSize: '12px', lineHeight: '1.55', marginBottom: '14px' } },
+  return h('div', { class: 'glass pay-trial-panel' },
+    h('div', { class: 'pay-trial-title' }, '新用户免费订阅时长'),
+    h('div', { class: 'pay-trial-sub' },
       '控制绑机免费试用时长（写入 SSM /ahs/pay/config，约 1 分钟内全量生效）。',
       '可选 3～365 天或永久；选「关闭」则不发放。已发放的试用权益不会被本次修改缩短或收回。'),
     p.configBusy || !p.config
       ? h('div', { class: 'faint' }, p.configBusy ? '保存中…' : (p.busy ? '加载中…' : '暂无配置'))
-      : h('div', { style: { display: 'grid', gap: '12px' } },
+      : h('div', { class: 'pay-trial-list' },
         ...rows.map(([key, title, hint]) => {
           const cur = String(p.trialDraft[key] ?? '0');
+          const n = Number(cur);
+          const chipClass = n === -1 ? 'pay-trial-chip is-forever'
+            : (n > 0 ? 'pay-trial-chip' : 'pay-trial-chip is-off');
           const sel = h('select', {
+            class: 'pay-trial-select',
             disabled: p.configBusy,
-            style: { minWidth: '132px' },
             onchange: (ev) => {
               p.trialDraft[key] = ev.target.value;
               saveTrialDays(key);
@@ -6136,20 +6139,14 @@ function viewPayTrial() {
             value: String(v),
             selected: cur === String(v),
           }, l)));
-          return h('div', {
-            style: {
-              display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center',
-              padding: '12px 14px', borderRadius: '12px',
-              background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)',
-            },
-          },
-            h('div', { style: { flex: '1 1 180px', minWidth: '160px' } },
-              h('div', { style: { fontWeight: 600 } }, title),
-              h('div', { class: 'faint', style: { fontSize: '11px', marginTop: '2px' } }, hint),
+          return h('div', { class: 'pay-trial-row' },
+            h('div', { class: 'pay-trial-row-meta' },
+              h('div', { class: 't' }, title),
+              h('div', { class: 'h' }, hint),
             ),
-            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-              sel,
-              h('span', { class: 'faint', style: { fontSize: '12px' } }, trialDaysLabel(cur)),
+            h('div', { class: 'pay-trial-row-ctrl' },
+              h('div', { class: 'pay-trial-select-wrap' }, sel),
+              h('span', { class: chipClass }, trialDaysLabel(cur)),
             ),
           );
         }),
