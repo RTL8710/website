@@ -106,7 +106,7 @@ const state = {
     grantEnts: null,
     proxy: {
       user: '', deviceID: '', productType: 'cloud_storage', planId: '',
-      plans: null, busy: false, lastOrderNo: '',
+      plans: null, busy: false, lastOrderNo: '', pendingPay: null,
     },
   },
 };
