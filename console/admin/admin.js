@@ -99,6 +99,8 @@ const state = {
     range: '30d', status: 'all', product: '', q: '', offset: 0, limit: 50, sub: 'orders',
     stats: null, orders: null, total: 0, fourG: null, selected: '', detail: null,
     detailBusy: false, refund: { amount: '', reason: '' }, busy: false, exporting: false, err: '',
+    config: null, configBusy: false,
+    trialDraft: { cloud_storage: '7', ai: '0', '4g_traffic': '0' },
   },
 };
 try {
@@ -5824,22 +5826,69 @@ function payQuery(extra) {
   return Object.assign({ status: p.status, productType: p.product, q: p.q.trim() }, payRangeIso(p.range), extra || {});
 }
 
+function applyTrialDraft(trialDays) {
+  const p = state.pay;
+  const t = trialDays || {};
+  p.trialDraft = {
+    cloud_storage: String(Number(t.cloud_storage ?? 7)),
+    ai: String(Number(t.ai ?? 0)),
+    '4g_traffic': String(Number(t['4g_traffic'] ?? 0)),
+  };
+}
+
 async function loadPay() {
   const p = state.pay;
   p.err = '';
   const range = payRangeIso(p.range);
   try {
-    const tasks = [payAdmin('stats', range), payAdmin('listOrders', payQuery({ limit: p.limit, offset: p.offset }))];
+    if (p.sub === 'trial') {
+      const cfg = await payAdmin('getConfig');
+      p.config = cfg;
+      applyTrialDraft(cfg.trialDays);
+      return;
+    }
+    const tasks = [
+      payAdmin('stats', range),
+      payAdmin('listOrders', payQuery({ limit: p.limit, offset: p.offset })),
+      payAdmin('getConfig').catch(() => null),
+    ];
     if (p.sub === '4g') tasks.push(payAdmin('4gPending'));
-    const [stats, list, fourG] = await Promise.all(tasks);
+    const [stats, list, cfg, fourG] = await Promise.all(tasks);
     p.stats = stats;
     p.orders = list.orders || [];
     p.total = Number(list.total) || 0;
+    if (cfg && cfg.trialDays) {
+      p.config = cfg;
+      applyTrialDraft(cfg.trialDays);
+    }
     if (fourG) p.fourG = fourG.orders || [];
   } catch (e) {
     p.err = payErr(e);
     if (p.orders == null) p.orders = [];
     throw e;
+  }
+}
+
+async function saveTrialDays(productType) {
+  const p = state.pay;
+  const raw = String((p.trialDraft && p.trialDraft[productType]) || '').trim();
+  const days = Number(raw);
+  if (!Number.isInteger(days) || days < 0 || days > 3650) {
+    toast('试用天数须为 0～3650 的整数（0 = 关闭）', 'err');
+    return;
+  }
+  p.configBusy = true;
+  render();
+  try {
+    const r = await payAdmin('setTrialDays', { productType, days });
+    p.config = { ok: true, trialDays: r.trialDays };
+    applyTrialDraft(r.trialDays);
+    toast(`${PAY_PRODUCTS[productType] || productType} 试用已设为 ${days} 天` + (days === 0 ? '（已关闭）' : ''));
+  } catch (e) {
+    toast(payErr(e), 'err');
+  } finally {
+    p.configBusy = false;
+    render();
   }
 }
 
@@ -6031,6 +6080,51 @@ function viewPayDetail() {
   );
 }
 
+function viewPayTrial() {
+  const p = state.pay;
+  const rows = [
+    ['cloud_storage', '云回放', '用户绑定设备时自动发放，每台设备终身一次'],
+    ['ai', 'AI 高级功能', '默认关闭；设为 >0 天后，绑机申领才会发放'],
+    ['4g_traffic', '4G 流量', '默认关闭（流量一般走付费套餐）'],
+  ];
+  return h('div', { class: 'glass', style: { padding: '16px 18px', marginTop: '12px' } },
+    h('div', { style: { fontWeight: 700, marginBottom: '6px' } }, '新用户免费订阅时长'),
+    h('div', { class: 'faint', style: { fontSize: '12px', lineHeight: '1.55', marginBottom: '14px' } },
+      '控制绑机免费试用天数（写入 SSM /ahs/pay/config，约 1 分钟内全量生效）。',
+      '0 = 关闭该产品试用。已发放的试用权益不会被本次修改缩短或收回。'),
+    p.configBusy || !p.config
+      ? h('div', { class: 'faint' }, p.configBusy ? '保存中…' : (p.busy ? '加载中…' : '暂无配置'))
+      : h('div', { style: { display: 'grid', gap: '12px' } },
+        ...rows.map(([key, title, hint]) => h('div', {
+          style: {
+            display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center',
+            padding: '12px 14px', borderRadius: '12px',
+            background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)',
+          },
+        },
+          h('div', { style: { flex: '1 1 180px', minWidth: '160px' } },
+            h('div', { style: { fontWeight: 600 } }, title),
+            h('div', { class: 'faint', style: { fontSize: '11px', marginTop: '2px' } }, hint),
+          ),
+          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+            h('input', {
+              type: 'number', min: '0', max: '3650', step: '1', inputmode: 'numeric',
+              value: p.trialDraft[key],
+              style: { width: '88px' },
+              oninput: (ev) => { p.trialDraft[key] = ev.target.value; },
+            }),
+            h('span', { class: 'faint' }, '天'),
+            h('button', {
+              class: 'gbtn btn-sm primary',
+              disabled: p.configBusy,
+              onclick: () => saveTrialDays(key),
+            }, '保存'),
+          ),
+        )),
+      ),
+  );
+}
+
 function viewPay4g() {
   const p = state.pay;
   const rows = p.fourG;
@@ -6139,7 +6233,7 @@ function viewPay() {
       h('div', {},
         h('div', { class: 'logs-kicker' }, 'PAYMENTS · ' + getRegion().toUpperCase()),
         h('h1', {}, '支付订单'),
-        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总、退款与 4G 流量到账处理'),
+        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总、退款、免费试用时长与 4G 流量到账'),
         h('div', { class: 'logs-hero-meta' },
           chip(rangeLabel),
           ...byProduct.map(([k, v]) => chip(`${PAY_PRODUCTS[k] || k} ${payMoney(v.amount)} / ${v.count} 笔`))),
@@ -6148,23 +6242,34 @@ function viewPay() {
         statCard('fa-yen-sign', '收入', s ? payMoney(s.paidAmount) : '…', num(s && s.paidCount) + ' 笔', { on: p.sub === 'orders', onclick: () => { p.sub = 'orders'; render(); } }),
         statCard('fa-rotate-left', '退款', s ? payMoney(s.refundAmount) : '…', num(s && s.refundCount) + ' 笔'),
         statCard('fa-sack-dollar', '净收入', s ? payMoney(s.netAmount) : '…', '收入 − 退款'),
+        statCard('fa-gift', '免费试用', (() => {
+          const d = p.config && p.config.trialDays ? Number(p.config.trialDays.cloud_storage) : null;
+          return d == null ? '点此配置' : (d > 0 ? d + ' 天' : '已关闭');
+        })(), '绑机自动发放', {
+          on: p.sub === 'trial',
+          onclick: async () => { p.sub = 'trial'; p.config = null; render(); await reloadPay(); },
+        }),
         statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '点此处理', {
           on: p.sub === '4g',
           onclick: async () => { p.sub = '4g'; p.fourG = null; render(); await reloadPay(); },
         }),
       ),
     ),
-    h('div', { class: 'glass logs-dock' },
+    p.sub === 'trial' || p.sub === '4g' ? null : h('div', { class: 'glass logs-dock' },
       h('div', { class: 'logs-search' }, fa('fa-magnifying-glass'), search),
       rangeSel, statusSel, productSel,
       h('button', { class: 'gbtn btn-sm', disabled: p.busy, onclick: () => reloadPay() }, fa('fa-rotate'), ' ' + t('refresh')),
       h('button', { class: 'gbtn btn-sm', disabled: p.exporting, onclick: () => exportPayCsv() }, fa('fa-file-csv'), p.exporting ? ' 导出中…' : ' 导出 CSV'),
     ),
+    p.sub === 'trial' ? h('div', { class: 'glass logs-dock' },
+      h('button', { class: 'gbtn btn-sm', disabled: p.busy || p.configBusy, onclick: () => reloadPay() }, fa('fa-rotate'), ' ' + t('refresh')),
+      h('button', { class: 'gbtn btn-sm', onclick: () => { p.sub = 'orders'; render(); reloadPay(); } }, fa('fa-arrow-left'), ' 返回订单'),
+    ) : null,
     p.err && p.err.indexOf('权限') >= 0 ? h('div', { class: 'glass logs-dock' }, fa('fa-lock'), ' ' + p.err) : null,
-    p.sub === '4g' ? viewPay4g() : trend,
-    p.sub === '4g' ? null : viewPayDetail(),
-    p.sub === '4g' ? null : stream,
-    p.sub === '4g' ? null : pager,
+    p.sub === 'trial' ? viewPayTrial() : (p.sub === '4g' ? viewPay4g() : trend),
+    p.sub === '4g' || p.sub === 'trial' ? null : viewPayDetail(),
+    p.sub === '4g' || p.sub === 'trial' ? null : stream,
+    p.sub === '4g' || p.sub === 'trial' ? null : pager,
   );
 }
 

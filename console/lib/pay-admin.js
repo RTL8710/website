@@ -21,7 +21,7 @@ async function post(token, body) {
   return { status: r.status, body: j };
 }
 
-/** action: listOrders | stats | orderDetail | refund | 4gPending | 4gDone；业务失败（ok:false）抛 PayAdminError。 */
+/** action: listOrders | stats | orderDetail | refund | 4gPending | 4gDone | getConfig | setTrialDays；业务失败（ok:false）抛 PayAdminError。 */
 export async function payAdmin(action, params = {}) {
   if (!payAdminUrl()) throw new PayAdminError('NO_ENDPOINT', '当前区域未配置支付管理接口');
   const body = Object.assign({ action }, params);
