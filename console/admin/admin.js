@@ -21,7 +21,7 @@ import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
 import { payAdmin } from '../lib/pay-admin.js';
-import { submitAlipayPay } from '../lib/alipay-form.js';
+import { openAlipayCheckout } from '../lib/alipay-form.js';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
@@ -6262,8 +6262,10 @@ function ensurePayExtras() {
   if (!p.proxy || typeof p.proxy !== 'object') {
     p.proxy = {
       user: '', deviceID: '', productType: 'cloud_storage', planId: '',
-      plans: null, busy: false, lastOrderNo: '',
+      plans: null, busy: false, lastOrderNo: '', pendingPay: null,
     };
+  } else if (!('pendingPay' in p.proxy)) {
+    p.proxy.pendingPay = null;
   }
 }
 
@@ -6354,7 +6356,8 @@ function viewPayGrant() {
   );
 }
 
-function askPayProxy() {
+/** 手动支付：先下单，再在用户点击里打开支付宝（避免异步丢手势被浏览器拦弹窗）。 */
+async function createProxyOrder() {
   ensurePayExtras();
   const px = state.pay.proxy;
   const user = String(px.user || '').trim();
@@ -6362,51 +6365,49 @@ function askPayProxy() {
   const productType = px.productType || 'cloud_storage';
   const planId = px.planId;
   if (!user) { toast('请填写手机号或 Cognito sub', 'err'); return; }
-  if (!planId) { toast('请选择套餐', 'err'); return; }
+  if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); return; }
   if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); return; }
-  const plan = (px.plans || []).find((p) => p.id === planId);
-  const title = plan ? (plan.title || planId) : planId;
-  const amount = plan ? payMoney(plan.priceYuan) : '—';
-  state.confirm = {
-    title: '代用户下单并打开支付宝',
-    body: `用户：${user}\n设备：${deviceID || '—'}\n套餐：${title}\n金额：${amount}\n通道：电脑网站支付\n\n将创建订单并在新窗口打开支付宝收银台；付款成功后权益记到该用户。`,
-    okText: '创建并打开支付宝',
-    onOk: async () => {
-      // 须在 await 前开窗，否则浏览器会拦截异步后的支付宝跳转
-      const payWin = window.open('', 'ahs_alipay_pay');
-      state.confirm.busy = true;
-      render();
-      try {
-        const returnUrl = new URL(location.href.split('#')[0]);
-        returnUrl.searchParams.set('payDone', '1');
-        const r = await payAdmin('createOrder', {
-          user,
-          deviceID,
-          productType,
-          planId,
-          channel: 'page',
-          client: 'desktop_web',
-          returnUrl: returnUrl.toString(),
-        });
-        state.confirm = null;
-        px.lastOrderNo = r.orderNo || '';
-        const ok = submitAlipayPay({
-          gateway: r.gateway,
-          payParams: r.payParams,
-          targetWin: payWin,
-        });
-        if (!ok) throw new Error('支付参数无效');
-        toast(`已开单 ${r.orderNo || ''}，请在新窗口完成支付`);
-        render();
-      } catch (e) {
-        try { if (payWin && !payWin.closed) payWin.close(); } catch (_) {}
-        state.confirm = null;
-        toast('下单失败：' + payErr(e), 'err');
-        render();
-      }
-    },
-  };
+  if (px.busy) return;
+  px.busy = true;
+  px.pendingPay = null;
   render();
+  try {
+    const returnUrl = new URL(location.href.split('#')[0]);
+    returnUrl.searchParams.set('payDone', '1');
+    const r = await payAdmin('createOrder', {
+      user,
+      deviceID,
+      productType,
+      planId,
+      channel: 'page',
+      client: 'desktop_web',
+      returnUrl: returnUrl.toString(),
+    });
+    if (!r.payParams) throw new Error('未返回支付参数');
+    px.lastOrderNo = r.orderNo || '';
+    px.pendingPay = { gateway: r.gateway, payParams: r.payParams, orderNo: r.orderNo || '' };
+    toast(`订单已创建 ${r.orderNo || ''}，请点「打开支付宝收银台」`);
+  } catch (e) {
+    toast('下单失败：' + payErr(e), 'err');
+  } finally {
+    px.busy = false;
+    render();
+  }
+}
+
+function openProxyAlipay() {
+  ensurePayExtras();
+  const pay = state.pay.proxy.pendingPay;
+  if (!pay || !pay.payParams) {
+    toast('请先创建订单', 'err');
+    return;
+  }
+  const ok = openAlipayCheckout({ gateway: pay.gateway, payParams: pay.payParams });
+  if (!ok) {
+    toast('无法打开支付宝，请检查是否拦截了弹窗', 'err');
+    return;
+  }
+  toast('已打开支付宝收银台');
 }
 
 function viewPayProxy() {
@@ -6467,19 +6468,36 @@ function viewPayProxy() {
         `已选：${selected.title || selected.id} · ${payMoney(selected.priceYuan)}`
           + (selected.months ? ` · ${selected.months} 月` : '')
           + (selected.quotaMB ? ` · ${selected.quotaMB} MB` : ''))
-      : null,
+      : h('div', { class: 'faint', style: { marginTop: '10px' } },
+        plans == null ? '正在加载套餐…' : (!plans.length ? '暂无套餐，请点刷新或换商品类型' : '请选择套餐')),
     h('div', { class: 'admin-toolbar', style: { marginTop: '14px' } },
       h('button', {
         class: 'gbtn primary', type: 'button',
-        disabled: !!px.busy || !px.planId,
-        onclick: () => askPayProxy(),
-      }, fa('fa-yen-sign'), ' 创建并打开支付宝'),
+        disabled: !!px.busy,
+        onclick: () => createProxyOrder(),
+      }, fa('fa-file-invoice'), px.busy ? ' 下单中…' : ' 1. 创建订单'),
+      h('button', {
+        class: 'gbtn primary', type: 'button',
+        disabled: !px.pendingPay,
+        onclick: () => openProxyAlipay(),
+      }, fa('fa-yen-sign'), ' 2. 打开支付宝收银台'),
       h('button', {
         class: 'gbtn', type: 'button', disabled: !!px.busy,
         onclick: () => reloadPay(),
       }, fa('fa-rotate'), ' 刷新套餐'),
     ),
-    px.lastOrderNo
+    px.pendingPay
+      ? h('div', {
+        class: 'pay-result-ok',
+        style: {
+          marginTop: '12px', padding: '12px 14px', borderRadius: '12px',
+          background: 'rgba(22,163,74,.12)', border: '1px solid rgba(22,163,74,.35)',
+          color: '#86efac', fontSize: '13px', lineHeight: '1.5',
+        },
+      },
+        `订单已创建：${px.pendingPay.orderNo || px.lastOrderNo || '—'}。请点击「2. 打开支付宝收银台」（若浏览器拦截弹窗，请允许本站弹窗后重试）。`)
+      : null,
+    px.lastOrderNo && !px.pendingPay
       ? h('div', { class: 'faint', style: { marginTop: '10px' } },
         '最近订单：',
         h('span', {

@@ -23,9 +23,10 @@ export function buildAlipayForm(gateway, params, doc = document) {
 
 /**
  * 提交支付宝表单。
- * @param {Window|null} targetWin 若传入（建议在 await 前 window.open），把表单写进该窗口再 submit，避免异步后弹窗被拦。
+ * @param {Window|null} targetWin 若传入，写入该窗口再 submit。
+ * @param {boolean} newTab 无 targetWin 时用 form.target=_blank（须在用户点击回调里调用，才不易被拦）。
  */
-export function submitAlipayPay({ gateway, payParams, targetWin }) {
+export function submitAlipayPay({ gateway, payParams, targetWin, newTab }) {
   if (!payParams || typeof payParams !== 'object') return false;
   if (targetWin && !targetWin.closed) {
     try {
@@ -41,9 +42,27 @@ export function submitAlipayPay({ gateway, payParams, targetWin }) {
     }
   }
   const form = buildAlipayForm(gateway, payParams);
+  if (newTab) {
+    form.target = '_blank';
+    try { form.setAttribute('rel', 'noopener noreferrer'); } catch (_) {}
+  }
   form.submit();
   setTimeout(() => {
     try { form.remove(); } catch (_) {}
   }, 2000);
   return true;
+}
+
+/** 在用户点击手势内打开支付宝（优先新标签）。 */
+export function openAlipayCheckout({ gateway, payParams }) {
+  if (!payParams || typeof payParams !== 'object') return false;
+  // 先尝试空白页再写入，兼容部分浏览器对 target=_blank 表单的限制
+  let win = null;
+  try { win = window.open('about:blank', '_blank'); } catch (_) {}
+  if (win && !win.closed) {
+    const ok = submitAlipayPay({ gateway, payParams, targetWin: win });
+    if (ok) return true;
+    try { win.close(); } catch (_) {}
+  }
+  return submitAlipayPay({ gateway, payParams, newTab: true });
 }
