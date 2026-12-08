@@ -5887,9 +5887,15 @@ async function loadPay() {
       return;
     }
     if (p.sub === 'proxy') {
+      console.log('[ahs-pay][proxy] loadPlans', p.proxy.productType);
       const data = await payAdmin('listPlans', { productType: p.proxy.productType });
       p.proxy.plans = data.plans || [];
       if (!p.proxy.planId && p.proxy.plans.length) p.proxy.planId = p.proxy.plans[0].id;
+      console.log('[ahs-pay][proxy] plans loaded', {
+        count: p.proxy.plans.length,
+        planId: p.proxy.planId,
+        ids: p.proxy.plans.map((x) => x.id),
+      });
       return;
     }
     const tasks = [
