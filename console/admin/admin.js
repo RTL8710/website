@@ -5826,13 +5826,41 @@ function payQuery(extra) {
   return Object.assign({ status: p.status, productType: p.product, q: p.q.trim() }, payRangeIso(p.range), extra || {});
 }
 
+/** 试用时长预设：0=关闭，-1=永久。 */
+const TRIAL_DAY_OPTIONS = [
+  [0, '关闭'],
+  [3, '3 天'],
+  [7, '7 天'],
+  [15, '15 天'],
+  [30, '30 天'],
+  [60, '60 天'],
+  [90, '90 天'],
+  [180, '180 天'],
+  [365, '365 天'],
+  [-1, '永久'],
+];
+
+function trialDaysLabel(days) {
+  const n = Number(days);
+  if (n === -1) return '永久';
+  if (!(n > 0)) return '已关闭';
+  const hit = TRIAL_DAY_OPTIONS.find(([v]) => v === n);
+  return hit ? hit[1] : `${n} 天`;
+}
+
+function normalizeTrialDaysValue(raw, fallback) {
+  const n = Number(raw);
+  if (Number.isInteger(n) && TRIAL_DAY_OPTIONS.some(([v]) => v === n)) return String(n);
+  return String(fallback);
+}
+
 function applyTrialDraft(trialDays) {
   const p = state.pay;
   const t = trialDays || {};
   p.trialDraft = {
-    cloud_storage: String(Number(t.cloud_storage ?? 7)),
-    ai: String(Number(t.ai ?? 0)),
-    '4g_traffic': String(Number(t['4g_traffic'] ?? 0)),
+    cloud_storage: normalizeTrialDaysValue(t.cloud_storage, 7),
+    ai: normalizeTrialDaysValue(t.ai, 0),
+    '4g_traffic': normalizeTrialDaysValue(t['4g_traffic'], 0),
   };
 }
 
@@ -5873,8 +5901,8 @@ async function saveTrialDays(productType) {
   const p = state.pay;
   const raw = String((p.trialDraft && p.trialDraft[productType]) || '').trim();
   const days = Number(raw);
-  if (!Number.isInteger(days) || days < 0 || days > 3650) {
-    toast('试用天数须为 0～3650 的整数（0 = 关闭）', 'err');
+  if (!Number.isInteger(days) || !TRIAL_DAY_OPTIONS.some(([v]) => v === days)) {
+    toast('请选择预设试用时长', 'err');
     return;
   }
   p.configBusy = true;
@@ -5883,7 +5911,7 @@ async function saveTrialDays(productType) {
     const r = await payAdmin('setTrialDays', { productType, days });
     p.config = { ok: true, trialDays: r.trialDays };
     applyTrialDraft(r.trialDays);
-    toast(`${PAY_PRODUCTS[productType] || productType} 试用已设为 ${days} 天` + (days === 0 ? '（已关闭）' : ''));
+    toast(`${PAY_PRODUCTS[productType] || productType} 试用已设为 ${trialDaysLabel(days)}`);
   } catch (e) {
     toast(payErr(e), 'err');
   } finally {
@@ -6084,43 +6112,47 @@ function viewPayTrial() {
   const p = state.pay;
   const rows = [
     ['cloud_storage', '云回放', '用户绑定设备时自动发放，每台设备终身一次'],
-    ['ai', 'AI 高级功能', '默认关闭；设为 >0 天后，绑机申领才会发放'],
+    ['ai', 'AI 高级功能', '默认关闭；设为有限期或永久后，绑机申领才会发放'],
     ['4g_traffic', '4G 流量', '默认关闭（流量一般走付费套餐）'],
   ];
   return h('div', { class: 'glass', style: { padding: '16px 18px', marginTop: '12px' } },
     h('div', { style: { fontWeight: 700, marginBottom: '6px' } }, '新用户免费订阅时长'),
     h('div', { class: 'faint', style: { fontSize: '12px', lineHeight: '1.55', marginBottom: '14px' } },
-      '控制绑机免费试用天数（写入 SSM /ahs/pay/config，约 1 分钟内全量生效）。',
-      '0 = 关闭该产品试用。已发放的试用权益不会被本次修改缩短或收回。'),
+      '控制绑机免费试用时长（写入 SSM /ahs/pay/config，约 1 分钟内全量生效）。',
+      '可选 3～365 天或永久；选「关闭」则不发放。已发放的试用权益不会被本次修改缩短或收回。'),
     p.configBusy || !p.config
       ? h('div', { class: 'faint' }, p.configBusy ? '保存中…' : (p.busy ? '加载中…' : '暂无配置'))
       : h('div', { style: { display: 'grid', gap: '12px' } },
-        ...rows.map(([key, title, hint]) => h('div', {
-          style: {
-            display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center',
-            padding: '12px 14px', borderRadius: '12px',
-            background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)',
+        ...rows.map(([key, title, hint]) => {
+          const cur = String(p.trialDraft[key] ?? '0');
+          const sel = h('select', {
+            disabled: p.configBusy,
+            style: { minWidth: '132px' },
+            onchange: (ev) => {
+              p.trialDraft[key] = ev.target.value;
+              saveTrialDays(key);
+            },
+          }, ...TRIAL_DAY_OPTIONS.map(([v, l]) => h('option', {
+            value: String(v),
+            selected: cur === String(v),
+          }, l)));
+          return h('div', {
+            style: {
+              display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center',
+              padding: '12px 14px', borderRadius: '12px',
+              background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)',
+            },
           },
-        },
-          h('div', { style: { flex: '1 1 180px', minWidth: '160px' } },
-            h('div', { style: { fontWeight: 600 } }, title),
-            h('div', { class: 'faint', style: { fontSize: '11px', marginTop: '2px' } }, hint),
-          ),
-          h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-            h('input', {
-              type: 'number', min: '0', max: '3650', step: '1', inputmode: 'numeric',
-              value: p.trialDraft[key],
-              style: { width: '88px' },
-              oninput: (ev) => { p.trialDraft[key] = ev.target.value; },
-            }),
-            h('span', { class: 'faint' }, '天'),
-            h('button', {
-              class: 'gbtn btn-sm primary',
-              disabled: p.configBusy,
-              onclick: () => saveTrialDays(key),
-            }, '保存'),
-          ),
-        )),
+            h('div', { style: { flex: '1 1 180px', minWidth: '160px' } },
+              h('div', { style: { fontWeight: 600 } }, title),
+              h('div', { class: 'faint', style: { fontSize: '11px', marginTop: '2px' } }, hint),
+            ),
+            h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+              sel,
+              h('span', { class: 'faint', style: { fontSize: '12px' } }, trialDaysLabel(cur)),
+            ),
+          );
+        }),
       ),
   );
 }
