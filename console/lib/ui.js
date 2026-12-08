@@ -65,6 +65,8 @@ export function deviceCard(dev, onOpen, opts = {}) {
   const metas = [];
   if (dev.model) metas.push(h('span', { class: 'meta' }, dev.model));
   if (dev.firmware) metas.push(h('span', { class: 'meta' }, 'v' + String(dev.firmware).replace(/^v/i, '')));
+  const deviceId = dev.uuid || dev.id || '';
+  const rechargeHref = '../h5/plans.html?device=' + encodeURIComponent(deviceId);
   return h('article', {
     class: 'glass devcard reveal' + (online ? '' : ' is-off') + (entering ? ' is-entering' : ''),
     role: 'button',
@@ -77,6 +79,15 @@ export function deviceCard(dev, onOpen, opts = {}) {
     h('div', { class: 'body' },
       h('div', { class: 'name' }, dev.name || '—'),
       h('div', { class: 'metaline' }, ...metas),
+      h('div', { class: 'devcard-actions' },
+        h('a', {
+          class: 'devcard-recharge',
+          href: rechargeHref,
+          title: tt ? tt('recharge') : '充值',
+          onclick: (e) => { e.stopPropagation(); },
+          onkeydown: (e) => { e.stopPropagation(); },
+        }, tt ? tt('recharge') : '充值'),
+      ),
     ),
   );
 }

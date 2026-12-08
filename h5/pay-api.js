@@ -71,8 +71,8 @@ export function detectPayClient() {
 
 export function createWapOrder({ productType, planId, deviceID, returnUrl, quitUrl, client, channel }) {
   const payClient = client || detectPayClient();
-  // 电脑网站支付(page)需开放平台单独签约后再默认切；未显式传入时仍走手机网站(wap)，但 client 区分手机/电脑网页。
-  const payChannel = channel || 'wap';
+  // 桌面默认电脑网站支付(page)；手机默认 wap；显式传入 channel 优先。
+  const payChannel = channel || (payClient === 'desktop_web' ? 'page' : 'wap');
   return call(
     'create',
     {

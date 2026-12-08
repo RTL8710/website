@@ -26,6 +26,22 @@
       background: #94a3b8;
     }
     .device-opt .dot.on { background: #16a34a; }
+    .pay-result-ok {
+      margin: 0; padding: 14px 14px; border-radius: 12px;
+      background: rgba(22, 163, 74, 0.12); border: 1px solid rgba(22, 163, 74, 0.35);
+      color: #15803d; font-size: 14px; line-height: 1.5; font-weight: 650;
+    }
+    .pay-result-wait {
+      margin: 0; padding: 14px 14px; border-radius: 12px;
+      background: rgba(10, 165, 168, 0.10); border: 1px solid rgba(10, 165, 168, 0.28);
+      color: var(--text, #0f172a); font-size: 13px; line-height: 1.5;
+    }
+    .pay-result-fail {
+      margin: 0; padding: 14px 14px; border-radius: 12px;
+      background: rgba(220, 38, 38, 0.08); border: 1px solid rgba(220, 38, 38, 0.28);
+      color: #b91c1c; font-size: 13px; line-height: 1.5;
+    }
+    .badge.ok { background: rgba(22, 163, 74, 0.18); color: #15803d; }
   </style>
 </head>
 <body>
@@ -53,6 +69,7 @@
       <section class="pay-box">
         <div class="row"><span class="k">账号</span><span class="v" id="account">—</span></div>
         <div class="row"><span class="k">商品</span><span class="v" id="subject">—</span></div>
+        <div class="row hidden" id="deviceNameRow"><span class="k">设备</span><span class="v" id="deviceName">—</span></div>
         <div class="hidden" id="deviceRow">
           <p class="device-pick-label">选择设备</p>
           <div class="device-pick" id="deviceList" role="radiogroup" aria-label="选择设备"></div>
@@ -82,7 +99,7 @@
   <script type="module">
     import { restoreSession, warmupAuth } from '../console/lib/auth.js';
     import { fetchMyDevices } from '../console/lib/graphql.js';
-    import { createWapOrder, queryOrder, listPlans } from './pay-api.js';
+    import { createWapOrder, queryOrder, listPlans, detectPayClient } from './pay-api.js';
     import { withTimeout, hasCognitoLocalSession } from './h5-util.js';
 
     const qs = new URLSearchParams(location.search);
@@ -91,53 +108,168 @@
     const preferDeviceId = (qs.get('device') || qs.get('deviceId') || '').trim();
     const doneOrder = qs.get('orderNo') || '';
     const isReturn = qs.get('done') === '1' && !!doneOrder;
+    const isDesktop = detectPayClient() === 'desktop_web';
 
     const el = (id) => document.getElementById(id);
     let session = null;
     let plan = null;
     let devices = [];
+    /** URL 已带 device 时锁定，不再展示设备列表。 */
+    let lockedDeviceId = preferDeviceId || '';
+
+    function plansHref() {
+      const p = new URLSearchParams();
+      if (preferDeviceId) p.set('device', preferDeviceId);
+      if (productType) p.set('product', productType);
+      const q = p.toString();
+      return './plans.html' + (q ? '?' + q : '');
+    }
 
     function needDevice() {
       return productType && productType !== 'ai';
     }
 
-    async function pollPaid(orderNo) {
-      el('badge').textContent = '支付结果';
-      el('title').textContent = '正在确认支付结果';
-      el('lead').textContent = '已从支付宝返回，正在向服务端查单…';
-      el('payBtn').disabled = true;
-      el('payHint').textContent = '查询中…';
-      for (let i = 0; i < 12; i++) {
+    function notifyAppPayOk(orderNo) {
+      try {
+        if (window.AhsPayBridge && AhsPayBridge.postMessage) {
+          AhsPayBridge.postMessage('PAY_RESULT:ok:' + String(orderNo || ''));
+        }
+      } catch (_) {}
+    }
+
+    function stopBgPoll() {
+      if (window.__ahsBgPoll) {
+        try { clearInterval(window.__ahsBgPoll); } catch (_) {}
+        window.__ahsBgPoll = null;
+      }
+    }
+
+    function showPaidSuccess(orderNo) {
+      if (window.__ahsPayResultShown) return;
+      window.__ahsPayResultShown = true;
+      stopBgPoll();
+      try { sessionStorage.removeItem('ahs_wap_order'); } catch (_) {}
+      const inApp = inAppWebView();
+      el('badge').textContent = '支付成功';
+      el('badge').classList.add('ok');
+      el('title').textContent = '支付成功';
+      el('lead').textContent = inApp
+        ? '权益已发放到您的账号。请点下方按钮返回 App。'
+        : '权益已发放到您的账号，可在 App「我的订阅」查看。';
+      el('payHint').innerHTML =
+        '<div class="pay-result-ok">✓ 付款成功<br><span style="font-weight:500;opacity:.9">订单 ' +
+        orderNo + '</span></div>';
+      const tip = el('payTip');
+      if (tip) tip.style.display = 'none';
+      el('payBtn').disabled = false;
+      el('payBtn').textContent = inApp ? '完成并返回 App' : '返回套餐';
+      el('payBtn').className = 'btn btn-primary btn-block';
+      el('payBtn').onclick = () => {
+        if (inApp) notifyAppPayOk(orderNo);
+        else location.href = plansHref();
+      };
+      if (inApp) {
+        // 通知原生弹成功提示并关闭 WebView；稍延迟让用户先看到本页成功态
+        setTimeout(() => notifyAppPayOk(orderNo), 600);
+      }
+    }
+
+    function showPayClosed(orderNo) {
+      if (window.__ahsPayResultShown) return;
+      window.__ahsPayResultShown = true;
+      stopBgPoll();
+      el('badge').textContent = '未完成支付';
+      el('title').textContent = '未完成支付';
+      el('lead').textContent = '订单已关闭，可重新选择套餐下单。';
+      el('payHint').innerHTML =
+        '<div class="pay-result-fail">订单未支付或已关闭<br>订单 ' + (orderNo || '') + '</div>';
+      el('payBtn').disabled = false;
+      el('payBtn').textContent = '重新选购';
+      el('payBtn').onclick = () => { location.href = plansHref(); };
+    }
+
+    function startBackgroundPoll(orderNo) {
+      if (!orderNo || window.__ahsBgPoll || window.__ahsPayResultShown) return;
+      let n = 0;
+      window.__ahsBgPoll = setInterval(async () => {
+        n += 1;
+        if (n > 48 || window.__ahsPayResultShown) {
+          stopBgPoll();
+          return;
+        }
         try {
           const s = await queryOrder(orderNo);
           if (s.paid) {
-            el('title').textContent = '支付成功';
-            el('lead').textContent = '权益已发放到您的账号，可在 App「我的订阅」查看。';
-            el('payHint').innerHTML = '<strong>成功：</strong>订单 ' + orderNo;
-            el('payBtn').textContent = '返回套餐';
-            el('payBtn').disabled = false;
-            el('payBtn').onclick = () => { location.href = './plans.html'; };
+            showPaidSuccess(orderNo);
             return;
           }
           if (s.tradeStatus === 'TRADE_CLOSED' || s.closed) {
-            el('title').textContent = '未完成支付';
-            el('payHint').textContent = '订单已关闭，可重新选择套餐下单。';
-            el('payBtn').textContent = '重新选购';
-            el('payBtn').disabled = false;
-            el('payBtn').onclick = () => { location.href = './plans.html'; };
+            showPayClosed(orderNo);
+          }
+        } catch (_) {}
+      }, 2500);
+    }
+
+    async function pollPaid(orderNo) {
+      if (!orderNo || window.__ahsPayResultShown) return;
+      el('badge').textContent = '支付结果';
+      el('title').textContent = '正在确认支付结果';
+      el('lead').textContent = '正在向服务端查单，请稍候…';
+      el('payBtn').disabled = true;
+      el('payHint').innerHTML =
+        '<div class="pay-result-wait">正在确认付款结果…<br>订单 ' + orderNo + '</div>';
+      for (let i = 0; i < 12; i++) {
+        if (window.__ahsPayResultShown) return;
+        try {
+          const s = await queryOrder(orderNo);
+          if (s.paid) {
+            showPaidSuccess(orderNo);
+            return;
+          }
+          if (s.tradeStatus === 'TRADE_CLOSED' || s.closed) {
+            showPayClosed(orderNo);
             return;
           }
         } catch (e) {
-          el('payHint').textContent = '查单中… ' + (e.message || '');
+          el('payHint').innerHTML =
+            '<div class="pay-result-wait">查单中… ' + (e.message || '') + '</div>';
         }
         await new Promise((r) => setTimeout(r, 2000));
       }
+      if (window.__ahsPayResultShown) return;
       el('title').textContent = '结果确认中';
-      el('payHint').textContent = '暂未查到付款成功，请稍后打开 App「我的订单」查看；若已扣款会自动到账。';
-      el('payBtn').textContent = '返回套餐';
+      el('lead').textContent = '若您已付款，权益通常会在几分钟内到账。';
+      el('payHint').innerHTML =
+        '<div class="pay-result-wait">暂未查到付款成功。若已扣款请稍后在 App「我的订单」查看；也可点下方重新查询。</div>';
+      el('payBtn').textContent = '重新查询';
       el('payBtn').disabled = false;
-      el('payBtn').onclick = () => { location.href = './plans.html'; };
+      el('payBtn').onclick = () => {
+        window.__ahsPayResultShown = false;
+        pollPaid(orderNo);
+      };
+      // 继续后台轻量轮询，用户从支付宝返回时也能自动变成功
+      startBackgroundPoll(orderNo);
     }
+
+    /** App 从支付宝回到前台时由原生注入调用；浏览器 visibility 也会触发。 */
+    window.__ahsCheckPayReturn = function () {
+      if (window.__ahsPayResultShown) return;
+      const no =
+        (typeof doneOrder === 'string' && doneOrder) ||
+        sessionStorage.getItem('ahs_wap_order') ||
+        '';
+      if (!no) return;
+      pollPaid(no);
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        try { window.__ahsCheckPayReturn(); } catch (_) {}
+      }
+    });
+    window.addEventListener('pageshow', () => {
+      try { window.__ahsCheckPayReturn(); } catch (_) {}
+    });
 
     async function safeRestoreSession() {
       if (!hasCognitoLocalSession()) return null;
@@ -190,7 +322,6 @@
       el('amount').textContent = plan.priceYuan != null ? plan.priceYuan : plan.amount;
 
       if (needDevice()) {
-        el('deviceRow').classList.remove('hidden');
         const userRowId = session.userRow?.id;
         if (!userRowId) {
           el('payHint').textContent = '账号档案不完整，无法选择设备';
@@ -201,56 +332,78 @@
           console.warn('fetchMyDevices', e);
           return [];
         });
-        const box = el('deviceList');
-        box.innerHTML = '';
         if (!devices.length) {
           el('payHint').textContent = '当前账号没有设备，请先在 App 绑定设备后再购云回放 / 4G。';
           return;
         }
-        let preferIdx = 0;
+
         if (preferDeviceId) {
-          const hit = devices.findIndex((d) => (d.id || '') === preferDeviceId);
-          if (hit >= 0) preferIdx = hit;
-        }
-        devices.forEach((d, i) => {
-          const id = d.id || '';
-          if (!id) return;
-          const name = d.name || id.slice(0, 8);
-          const selected = i === preferIdx;
-          const lab = document.createElement('label');
-          lab.className = 'device-opt' + (selected ? ' on' : '');
-          lab.innerHTML =
-            `<input type="radio" name="device" value="${id.replace(/"/g, '')}" ${selected ? 'checked' : ''} />` +
-            `<span class="dot${d.online ? ' on' : ''}" aria-hidden="true"></span>` +
-            `<span class="meta"><div class="nm"></div><div class="id"></div></span>`;
-          lab.querySelector('.nm').textContent = name;
-          lab.querySelector('.id').textContent = id;
-          lab.addEventListener('change', () => {
-            box.querySelectorAll('.device-opt').forEach((n) => n.classList.remove('on'));
-            lab.classList.add('on');
+          // App / 控制台已指定设备：只展示名称，不列出全部设备
+          const hit = devices.find((d) => (d.id || '') === preferDeviceId);
+          if (!hit) {
+            el('payHint').textContent = '指定设备不在当前账号下，请返回重选或重新进入支付。';
+            return;
+          }
+          lockedDeviceId = preferDeviceId;
+          el('deviceNameRow').classList.remove('hidden');
+          el('deviceRow').classList.add('hidden');
+          el('deviceName').textContent = hit.name || preferDeviceId.slice(0, 8);
+        } else {
+          // 未带 device：保留单选列表
+          lockedDeviceId = '';
+          el('deviceNameRow').classList.add('hidden');
+          el('deviceRow').classList.remove('hidden');
+          const box = el('deviceList');
+          box.innerHTML = '';
+          devices.forEach((d, i) => {
+            const id = d.id || '';
+            if (!id) return;
+            const name = d.name || id.slice(0, 8);
+            const selected = i === 0;
+            const lab = document.createElement('label');
+            lab.className = 'device-opt' + (selected ? ' on' : '');
+            lab.innerHTML =
+              `<input type="radio" name="device" value="${id.replace(/"/g, '')}" ${selected ? 'checked' : ''} />` +
+              `<span class="dot${d.online ? ' on' : ''}" aria-hidden="true"></span>` +
+              `<span class="meta"><div class="nm"></div></span>`;
+            lab.querySelector('.nm').textContent = name;
+            lab.addEventListener('change', () => {
+              box.querySelectorAll('.device-opt').forEach((n) => n.classList.remove('on'));
+              lab.classList.add('on');
+            });
+            box.appendChild(lab);
           });
-          box.appendChild(lab);
-        });
+        }
       } else {
         el('deviceRow').classList.add('hidden');
+        el('deviceNameRow').classList.add('hidden');
       }
 
       el('payBtn').disabled = false;
-      el('payHint').textContent = '点击后将跳转支付宝手机网站收银台。';
+      el('payHint').textContent = isDesktop
+        ? '点击后将跳转支付宝电脑网站收银台。'
+        : '点击后将跳转支付宝手机网站收银台。';
       el('payBtn').onclick = onPay;
     }
 
     function selectedDeviceId() {
+      if (lockedDeviceId) return lockedDeviceId;
       const checked = document.querySelector('input[name="device"]:checked');
       return checked ? checked.value : '';
     }
 
     // 异步下单后再 submit 会丢掉「用户手势」，Safari/Chrome 常拦截唤起支付宝 App。
-    // 两步：① 创建订单 ② 用户再点一次「打开支付宝付款」同步提交表单。
+    // 系统浏览器：两步 ① 创建订单 ② 再点一次同步提交。
+    // App WebView：由原生拦截 alipays://，下单后可立刻 submit，无需二次点击。
     let pendingPay = null;
 
     function isWeChatBrowser() {
       return /MicroMessenger/i.test(navigator.userAgent || '');
+    }
+
+    function inAppWebView() {
+      return !!(window.__AHS_APP_WEBVIEW__ || window.AhsPayBridge) ||
+        /AhsAppWebView/i.test(navigator.userAgent || '');
     }
 
     function buildAlipayForm(gateway, params) {
@@ -293,14 +446,25 @@
 
       // 第二步：用户手势内同步跳转支付宝
       if (pendingPay) {
-        hint.textContent = '正在打开支付宝…';
+        const orderNo = pendingPay.orderNo || '';
+        hint.innerHTML =
+          '<div class="pay-result-wait">正在打开支付宝…<br>付款完成后请返回本页查看结果。</div>';
         btn.disabled = true;
         if (!submitPendingPay()) {
           hint.innerHTML = '<strong>跳转失败：</strong>支付参数无效，请刷新重试';
           btn.disabled = false;
           pendingPay = null;
           btn.textContent = '支付宝支付';
+          return;
         }
+        if (orderNo) startBackgroundPoll(orderNo);
+        setTimeout(function () {
+          if (window.__ahsPayResultShown) return;
+          btn.disabled = false;
+          hint.innerHTML =
+            '<div class="pay-result-wait">付款完成后请回到本页；将自动确认是否成功。<br>订单 ' +
+            orderNo + '</div>';
+        }, 1000);
         return;
       }
 
@@ -335,10 +499,31 @@
         if (!pendingPay.params && !pendingPay.payUrl) {
           throw new Error('未返回支付参数（请强制刷新页面后重试）');
         }
-        btn.disabled = false;
         btn.textContent = '打开支付宝付款';
+        if (inAppWebView()) {
+          hint.innerHTML =
+            '<div class="pay-result-wait">正在打开支付宝…<br>付款完成后请返回本页，将自动确认结果并提示成功。</div>';
+          if (!submitPendingPay()) {
+            hint.innerHTML = '<strong>跳转失败：</strong>支付参数无效，请刷新重试';
+            btn.disabled = false;
+            pendingPay = null;
+            btn.textContent = '支付宝支付';
+            return;
+          }
+          startBackgroundPoll(created.orderNo);
+          setTimeout(function () {
+            if (window.__ahsPayResultShown) return;
+            btn.disabled = false;
+            hint.innerHTML =
+              '<div class="pay-result-wait">若已付款请稍候自动确认；未打开支付宝可再点一次。<br>订单 ' +
+              created.orderNo + '</div>';
+          }, 800);
+          return;
+        }
+        btn.disabled = false;
         hint.innerHTML =
           '订单已创建。请<strong>再点一次</strong>下方按钮跳转支付宝；若仍停在支付宝 H5 页，点「打开支付宝APP付款」。';
+        startBackgroundPoll(created.orderNo);
       } catch (e) {
         pendingPay = null;
         hint.innerHTML = '<strong>下单失败：</strong>' + (e.message || e);

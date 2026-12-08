@@ -9822,6 +9822,12 @@ window.__presignThumbUrl = function (raw) {
                                     <i class="fa-solid fa-wifi" aria-hidden="true"></i>
                                     <span x-text="networkParamTab==='rtsp' ? tIdx('nw_rtsp_title') : (networkParamTab==='web' ? tIdx('ab_webserver') : tIdx('nw_title'))"></span>
                                 </span>
+                                <p class="mt-2 mb-0" x-show="networkParamTab==='net'">
+                                    <a class="btn btn-sm btn-outline-primary"
+                                       :href="'../../h5/plans.html?product=4g_traffic&device=' + encodeURIComponent(new URLSearchParams(location.search).get('deviceId') || '')">
+                                        <i class="fa-solid fa-sim-card me-1"></i>充值 4G 流量
+                                    </a>
+                                </p>
                             </div>
                             <div class="log-hero-stats">
                                                                 <div class="log-stat-card" x-show="networkParamTab==='net'">
@@ -10169,6 +10175,12 @@ window.__presignThumbUrl = function (raw) {
                                     <i class="fa-solid fa-cloud" aria-hidden="true"></i>
                                     <span x-text="cloudParamTab==='data' ? tIdx('cd_title') : (cloudParamTab==='s3' ? tIdx('s3_title') : (cloudParamTab==='live' ? tIdx('cl_live_title') : tIdx('cr_title')))"></span>
                                 </span>
+                                <p class="mt-2 mb-0" x-show="cloudParamTab==='record'">
+                                    <a class="btn btn-sm btn-primary"
+                                       :href="'../../h5/plans.html?product=cloud_storage&device=' + encodeURIComponent(new URLSearchParams(location.search).get('deviceId') || '')">
+                                        <i class="fa-solid fa-yen-sign me-1"></i>开通 / 续费云回放
+                                    </a>
+                                </p>
                             </div>
                             <div class="log-hero-stats">
                                                                 <div class="log-stat-card" x-show="cloudParamTab==='record'">

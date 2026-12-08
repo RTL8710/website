@@ -197,6 +197,19 @@ html[data-theme="light"] .devices-hero h1{background:none;-webkit-background-cli
   color:var(--text-hi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
 .devcard .metaline{display:flex;flex-wrap:wrap;gap:6px;min-height:22px}
+.devcard-actions{display:flex;gap:8px;margin-top:2px}
+.devcard-recharge{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:28px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:650;
+  color:var(--accent);text-decoration:none;
+  background:color-mix(in srgb, var(--accent) 12%, transparent);
+  border:1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  transition:background .15s ease,border-color .15s ease;
+}
+.devcard-recharge:hover{
+  background:color-mix(in srgb, var(--accent) 22%, transparent);
+  border-color:color-mix(in srgb, var(--accent) 55%, transparent);
+}
 @media (max-width:560px){
   .devices-hero{padding:16px}
   .grid{grid-template-columns:1fr;gap:14px}

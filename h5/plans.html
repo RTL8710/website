@@ -56,14 +56,37 @@
     let cat = 'cloud_storage';
     let plans = [];
 
+    const qs = new URLSearchParams(location.search);
+    const preferDevice = (qs.get('device') || qs.get('deviceId') || '').trim();
+    const preferProduct = (qs.get('product') || qs.get('productType') || '').trim();
+    if (preferProduct && ['cloud_storage', 'ai', '4g_traffic'].includes(preferProduct)) {
+      cat = preferProduct;
+    }
+
     const list = document.getElementById('planList');
     const status = document.getElementById('status');
     const who = document.getElementById('who');
     const authLink = document.getElementById('authLink');
     document.getElementById('regionTag').textContent = regionLabel() || '东南亚';
 
+    function plansSelfHref() {
+      const p = new URLSearchParams();
+      if (preferDevice) p.set('device', preferDevice);
+      if (preferProduct) p.set('product', preferProduct);
+      const q = p.toString();
+      return './plans.html' + (q ? '?' + q : '');
+    }
+
     function loginHref() {
-      return './login.html?next=' + encodeURIComponent('./plans.html');
+      return './login.html?next=' + encodeURIComponent(plansSelfHref());
+    }
+
+    function payHref(planId, productType) {
+      const p = new URLSearchParams();
+      p.set('plan', planId);
+      p.set('product', productType || cat);
+      if (preferDevice) p.set('device', preferDevice);
+      return './pay.html?' + p.toString();
     }
 
     function paintAuth() {
@@ -110,7 +133,7 @@
           </div>
           <div class="price"><span>¥</span><b>${amount}</b><em>/次</em></div>
           <div class="plan-actions">
-            <a class="btn btn-primary btn-block" href="./pay.html?plan=${encodeURIComponent(id)}&product=${encodeURIComponent(p.productType || cat)}">立即支付</a>
+            <a class="btn btn-primary btn-block" href="${payHref(id, p.productType || cat)}">立即支付</a>
           </div>
         </article>`;
       }).join('');
@@ -197,6 +220,10 @@
           showLoginHint();
         }
       });
+    });
+
+    document.querySelectorAll('.tab').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.cat === cat);
     });
 
     status.textContent = '正在检查登录状态…';
