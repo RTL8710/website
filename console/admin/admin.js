@@ -22,7 +22,7 @@ import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
 import { payAdmin } from '../lib/pay-admin.js?v=20261209b';
-import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261209b';
+import { submitAlipayPay } from '../lib/alipay-form.js?v=20261209d';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
@@ -30,7 +30,7 @@ import {
 } from './i18n.js';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
-const AHS_PAY_DEBUG_VER = '20261209b';
+const AHS_PAY_DEBUG_VER = '20261209d';
 console.log('[ahs-pay] admin.js loaded', AHS_PAY_DEBUG_VER, location.href);
 
 
@@ -6632,36 +6632,63 @@ function viewPayGrant() {
   );
 }
 
-/** 手动支付：先下单，再在用户点击里打开支付宝（避免异步丢手势被浏览器拦弹窗）。 */
-async function createProxyOrder() {
+/** 一键代付：同步开空白页保住手势，再下单并 POST 到支付宝。 */
+async function payProxyNow() {
   ensurePayExtras();
   const px = state.pay.proxy;
   const user = String(px.user || '').trim();
   let deviceID = String(px.deviceID || '').trim();
   const productType = px.productType || 'cloud_storage';
   const planId = px.planId;
-  console.log('[ahs-pay][proxy] createProxyOrder click', {
+  console.log('[ahs-pay][proxy] payProxyNow click', {
     user, deviceID, productType, planId,
     plansLoaded: Array.isArray(px.plans) ? px.plans.length : px.plans,
     busy: px.busy,
     region: getRegion(),
   });
-  if (!user) { toast('请填写手机号或用户名', 'err'); console.warn('[ahs-pay][proxy] abort: no user'); return; }
-  if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); console.warn('[ahs-pay][proxy] abort: no planId'); return; }
-  if (productType !== 'ai' && !deviceID) {
-    const list = await loadBoundDevicesForPay('proxy', { silentToast: true });
-    deviceID = String(px.deviceID || '').trim();
-    if (!deviceID) {
-      if (list && list.length) toast('请从下拉列表选择设备', 'err');
-      console.warn('[ahs-pay][proxy] abort: no deviceID after lookup');
-      return;
-    }
+  if (!user) { toast('请填写手机号或用户名', 'err'); return; }
+  if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); return; }
+  if (px.busy) return;
+
+  // 必须在任何 await 之前开窗，否则浏览器会拦截弹窗
+  let payWin = null;
+  try {
+    payWin = window.open('about:blank', '_blank');
+  } catch (e) {
+    console.warn('[ahs-pay][proxy] window.open threw', e);
   }
-  if (px.busy) { console.warn('[ahs-pay][proxy] abort: busy'); return; }
+  if (payWin && !payWin.closed) {
+    try {
+      const doc = payWin.document;
+      doc.open();
+      doc.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>正在下单…</title></head><body style="font-family:system-ui;padding:24px;color:#333"><p>正在创建订单并跳转支付宝…</p></body></html>');
+      doc.close();
+    } catch (_) {}
+  } else {
+    toast('请允许本站弹窗，以便打开支付宝收银台', 'err');
+    return;
+  }
+
+  const closePayWin = () => {
+    if (payWin && !payWin.closed) {
+      try { payWin.close(); } catch (_) {}
+    }
+    payWin = null;
+  };
+
   px.busy = true;
   px.pendingPay = null;
   render();
   try {
+    if (productType !== 'ai' && !deviceID) {
+      const list = await loadBoundDevicesForPay('proxy', { silentToast: true });
+      deviceID = String(px.deviceID || '').trim();
+      if (!deviceID) {
+        closePayWin();
+        if (list && list.length) toast('请从下拉列表选择设备', 'err');
+        return;
+      }
+    }
     const returnUrl = new URL(location.href.split('#')[0]);
     returnUrl.searchParams.set('payDone', '1');
     const payload = {
@@ -6678,58 +6705,33 @@ async function createProxyOrder() {
     console.log('[ahs-pay][proxy] createOrder response', {
       ok: r.ok,
       orderNo: r.orderNo,
-      channel: r.channel,
       gateway: r.gateway,
       hasPayParams: !!r.payParams,
       payParamKeys: r.payParams ? Object.keys(r.payParams) : [],
-      totalAmount: r.totalAmount,
-      raw: r,
     });
     if (!r.payParams) throw new Error('未返回支付参数');
     px.lastOrderNo = r.orderNo || '';
-    px.pendingPay = { gateway: r.gateway, payParams: r.payParams, orderNo: r.orderNo || '' };
-    console.log('[ahs-pay][proxy] pendingPay ready', {
-      orderNo: px.pendingPay.orderNo,
-      gateway: px.pendingPay.gateway,
+    px.pendingPay = null;
+    const ok = submitAlipayPay({
+      gateway: r.gateway,
+      payParams: r.payParams,
+      targetWin: payWin,
     });
-    toast(`订单已创建 ${r.orderNo || ''}，请点「打开支付宝收银台」`);
+    console.log('[ahs-pay][proxy] submitAlipayPay', ok, r.orderNo);
+    if (!ok) {
+      closePayWin();
+      toast('无法跳转支付宝，请检查弹窗权限后重试', 'err');
+      return;
+    }
+    toast(`已打开支付宝收银台${r.orderNo ? ' · ' + r.orderNo : ''}`);
   } catch (e) {
-    console.error('[ahs-pay][proxy] createOrder failed', e && e.code, e && e.message, e);
+    console.error('[ahs-pay][proxy] payProxyNow failed', e && e.code, e && e.message, e);
+    closePayWin();
     toast('下单失败：' + payErr(e), 'err');
   } finally {
     px.busy = false;
     render();
   }
-}
-
-function openProxyAlipay() {
-  ensurePayExtras();
-  const pay = state.pay.proxy.pendingPay;
-  console.log('[ahs-pay][proxy] openProxyAlipay click', {
-    hasPending: !!pay,
-    orderNo: pay && pay.orderNo,
-    gateway: pay && pay.gateway,
-    payParamKeys: pay && pay.payParams ? Object.keys(pay.payParams) : [],
-  });
-  if (!pay || !pay.payParams) {
-    toast('请先创建订单', 'err');
-    console.warn('[ahs-pay][proxy] abort open: no pendingPay');
-    return;
-  }
-  let ok = false;
-  try {
-    ok = openAlipayCheckout({ gateway: pay.gateway, payParams: pay.payParams });
-  } catch (e) {
-    console.error('[ahs-pay][proxy] openAlipayCheckout threw', e);
-    toast('打开支付宝异常：' + ((e && e.message) || e), 'err');
-    return;
-  }
-  console.log('[ahs-pay][proxy] openAlipayCheckout result', ok);
-  if (!ok) {
-    toast('无法打开支付宝，请检查是否拦截了弹窗', 'err');
-    return;
-  }
-  toast('已打开支付宝收银台');
 }
 
 function viewPayProxy() {
