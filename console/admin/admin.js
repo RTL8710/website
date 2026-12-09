@@ -30,8 +30,26 @@ import {
 } from './i18n.js';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
-const AHS_PAY_DEBUG_VER = '20261209d';
+const AHS_PAY_DEBUG_VER = '20261209e';
 console.log('[ahs-pay] admin.js loaded', AHS_PAY_DEBUG_VER, location.href);
+
+/** 标题旁 tip：悬停显示说明，避免页面堆说明文案。 */
+function payTip(text) {
+  if (!text) return null;
+  return h('span', {
+    class: 'admin-tip',
+    tabindex: '0',
+    'aria-label': text,
+    'data-tip': text,
+  }, fa('fa-circle-info'));
+}
+
+function payPanelTitle(title, tip) {
+  return h('div', { class: 'pay-trial-title' },
+    h('span', {}, title),
+    tip ? payTip(tip) : null,
+  );
+}
 
 
 // 运维侧远程客户端（跳板分配；与设备远程分列展示）
@@ -6162,10 +6180,10 @@ function viewPayTrial() {
     ['4g_traffic', '4G 流量', '默认关闭（流量一般走付费套餐）'],
   ];
   return h('div', { class: 'glass pay-trial-panel' },
-    h('div', { class: 'pay-trial-title' }, '新用户免费订阅时长'),
-    h('div', { class: 'pay-trial-sub' },
-      '控制绑机免费试用时长（写入 SSM /ahs/pay/config，约 1 分钟内全量生效）。',
-      '可选 3～365 天或永久；选「关闭」则不发放。已发放的试用权益不会被本次修改缩短或收回。'),
+    payPanelTitle(
+      '新用户免费订阅时长',
+      '写入 SSM /ahs/pay/config，约 1 分钟生效。可选天数或永久；关闭则不发放。已发试用不会被缩短或收回。',
+    ),
     p.configBusy || !p.config
       ? h('div', { class: 'faint' }, p.configBusy ? '保存中…' : (p.busy ? '加载中…' : '暂无配置'))
       : h('div', { class: 'pay-trial-list' },
@@ -6497,11 +6515,11 @@ function payUserDeviceFields(bag, kind) {
   const needDev = (bag.productType || 'cloud_storage') !== 'ai';
   const deviceSelectOpts = [];
   if (opts == null) {
-    deviceSelectOpts.push(h('option', { value: '' }, bag.deviceBusy ? '正在查询绑定设备…' : '请先查询绑定设备'));
+    deviceSelectOpts.push(h('option', { value: '' }, bag.deviceBusy ? '查询中…' : '请先查询'));
   } else if (!opts.length) {
-    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '无绑定设备' : '无绑定设备（AI 可不选）'));
+    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '无绑定设备' : '无设备（AI 可不选）'));
   } else {
-    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '请选择设备' : '可不选（账号级 AI）'));
+    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '请选择设备' : '可不选（AI）'));
     opts.forEach((dev) => {
       const id = payDevicePayId(dev);
       if (!id) return;
@@ -6512,10 +6530,12 @@ function payUserDeviceFields(bag, kind) {
   }
   return [
     h('div', { class: 'admin-field' },
-      h('label', {}, '用户（手机号 / 名称）'),
+      h('label', {},
+        '用户',
+        payTip('支持手机号 / 用户名 / Cognito sub；回车或点查询加载绑定设备')),
       h('input', {
         value: bag.user || '',
-        placeholder: '13800138000 或用户名',
+        placeholder: '手机号或用户名',
         oninput: (ev) => {
           const next = ev.target.value;
           if (next !== bag.user) {
@@ -6534,7 +6554,9 @@ function payUserDeviceFields(bag, kind) {
       }),
     ),
     h('div', { class: 'admin-field' },
-      h('label', {}, '绑定设备'),
+      h('label', {},
+        '绑定设备',
+        payTip('先填用户再点「查询」；云回放 / 4G 必选，AI 可空')),
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'stretch' } },
         h('select', {
           style: { flex: '1' },
@@ -6544,16 +6566,14 @@ function payUserDeviceFields(bag, kind) {
         h('button', {
           class: 'gbtn', type: 'button',
           disabled: !!bag.deviceBusy || !String(bag.user || '').trim(),
-          title: '按用户查询绑定设备',
+          title: '查询绑定设备',
           onclick: () => loadBoundDevicesForPay(kind),
         }, fa(bag.deviceBusy ? 'fa-circle-notch fa-spin' : 'fa-magnifying-glass'), bag.deviceBusy ? '' : ' 查询'),
       ),
       bag.resolvedUserLabel
         ? h('div', { class: 'faint', style: { marginTop: '6px', fontSize: '12px' } },
-          `已匹配用户：${bag.resolvedUserLabel}`
-            + (opts ? ` · ${opts.length} 台设备` : ''))
-        : h('div', { class: 'faint', style: { marginTop: '6px', fontSize: '12px' } },
-          '填写手机号或用户名后点「查询」，从绑定列表选择设备'),
+          `${bag.resolvedUserLabel}${opts ? ' · ' + opts.length + ' 台' : ''}`)
+        : null,
     ),
   ];
 }
@@ -6579,9 +6599,10 @@ function viewPayGrant() {
     ))
     : null;
   return h('div', { class: 'glass admin-panel pay-trial-panel' },
-    h('div', { class: 'pay-trial-title' }, '手动赠送权益'),
-    h('div', { class: 'pay-trial-sub' },
-      '按手机号或 Cognito sub 给指定设备补发云回放 / AI / 4G 天数。不走支付宝，立即生效，并写入 ADMIN# 审计单。'),
+    payPanelTitle(
+      '手动赠送权益',
+      '不走支付宝，立即写入 AppEntitlement，并留下 ADMIN# 审计记录。',
+    ),
     h('div', { class: 'admin-form' },
       ...payUserDeviceFields(g, 'grant'),
       h('div', { class: 'admin-field' },
@@ -6754,10 +6775,10 @@ function viewPayProxy() {
     pending: !!(px.pendingPay && px.pendingPay.orderNo),
   });
   return h('div', { class: 'glass admin-panel pay-trial-panel' },
-    h('div', { class: 'pay-trial-title' }, '手动支付 · 代用户下单'),
-    h('div', { class: 'pay-trial-sub' },
-      '选择用户与设备后一键下单并打开支付宝；支付完成后权益发放到该用户账号 / 设备。'),
-
+    payPanelTitle(
+      '手动支付 · 代用户下单',
+      '一键创建订单并打开支付宝；付完后权益发到该用户账号 / 设备。请允许本站弹窗。',
+    ),
     h('div', { class: 'admin-form' },
       ...payUserDeviceFields(px, 'proxy'),
       h('div', { class: 'admin-field' },
@@ -6965,7 +6986,9 @@ function viewPay() {
       h('div', {},
         h('div', { class: 'logs-kicker' }, 'PAYMENTS · ' + getRegion().toUpperCase()),
         h('h1', {}, '支付订单'),
-        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总与退款统计；配置入口在上方工具栏'),
+        h('div', { class: 'logs-hero-sub', style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+          '订单与收入统计',
+          payTip('筛选 / 导出在下方；手动赠送、代下单、试用配置见上方工具栏')),
         h('div', { class: 'logs-hero-meta' },
           chip(rangeLabel),
           ...byProduct.map(([k, v]) => chip(`${PAY_PRODUCTS[k] || k} ${payMoney(v.amount)} / ${v.count} 笔`))),

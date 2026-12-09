@@ -1566,11 +1566,33 @@ html[data-theme="light"] .agora-proj-row:hover td{background:rgba(15,23,42,.025)
 /* 支付 · 免费试用时长：深色玻璃下拉，与 OLED 主题一致 */
 .pay-trial-panel{padding:18px 18px 16px;margin-top:12px}
 .pay-trial-panel > .pay-trial-title{
-  font-size:15px;font-weight:780;letter-spacing:-.01em;margin-bottom:6px;color:var(--text-hi)
+  display:inline-flex;align-items:center;gap:8px;
+  font-size:15px;font-weight:780;letter-spacing:-.01em;margin-bottom:14px;color:var(--text-hi)
 }
 .pay-trial-panel > .pay-trial-sub{
   font-size:12px;line-height:1.55;color:var(--text-lo);margin-bottom:14px
 }
+/* 支付说明 tip：悬停 / 聚焦显示，避免页面堆说明文案 */
+.admin-tip{
+  position:relative;display:inline-flex;align-items:center;justify-content:center;
+  width:18px;height:18px;border-radius:999px;cursor:help;vertical-align:middle;
+  color:var(--text-lo);opacity:.75;flex:none;
+}
+.admin-tip:hover,.admin-tip:focus{opacity:1;color:var(--accent);outline:none}
+.admin-tip::after{
+  content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 8px);
+  transform:translateX(-50%);width:max-content;max-width:280px;
+  padding:8px 10px;border-radius:10px;font-size:12px;font-weight:500;line-height:1.45;
+  color:var(--text-hi);background:color-mix(in srgb, var(--surface) 92%, #000);
+  border:1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  box-shadow:0 10px 28px rgba(0,0,0,.28);opacity:0;pointer-events:none;
+  transition:opacity .12s ease, transform .12s ease;transform:translateX(-50%) translateY(4px);
+  white-space:normal;z-index:40;text-align:left;
+}
+.admin-tip:hover::after,.admin-tip:focus::after,.admin-tip:focus-within::after{
+  opacity:1;transform:translateX(-50%) translateY(0)
+}
+.admin-field > label{display:inline-flex;align-items:center;gap:6px}
 .pay-trial-list{display:grid;gap:10px}
 .pay-trial-row{
   display:flex;flex-wrap:wrap;gap:12px;align-items:center;
