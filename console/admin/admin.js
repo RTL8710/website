@@ -6360,8 +6360,12 @@ async function resolvePayUserRow(query) {
 
   const filters = [];
   if (dig && dig.length >= 7) {
+    const local11 = dig.length === 13 && dig.indexOf('86') === 0 ? dig.slice(2) : dig;
     filters.push({ phoneNumber: { eq: dig } });
+    filters.push({ phoneNumber: { eq: local11 } });
+    filters.push({ phoneNumber: { eq: '+86' + local11 } });
     filters.push({ awsUserName: { eq: dig } });
+    filters.push({ awsUserName: { eq: local11 } });
   }
   filters.push({ awsUserName: { eq: q } });
   filters.push({ id: { eq: q } });
@@ -6371,7 +6375,12 @@ async function resolvePayUserRow(query) {
   for (let i = 0; i < filters.length; i++) {
     try {
       const rows = await listAllUsers(filters[i]);
-      const hit = (rows || []).find(Boolean);
+      const hit = (rows || []).find((x) => x && (
+        phonesMatch(x.phoneNumber, q) || phonesMatch(x.awsUserName, q)
+        || idsMatch(x.id, q) || idsMatch(x.awsUserID, q)
+        || String(x.awsUserName || '').toLowerCase() === q.toLowerCase()
+        || String(x.email || '').toLowerCase() === q.toLowerCase()
+      )) || (rows && rows[0]);
       if (hit) {
         mergeUsers([hit]);
         return hit;
@@ -6971,7 +6980,7 @@ function viewPay() {
       h('div', {},
         h('div', { class: 'logs-kicker' }, 'PAYMENTS · ' + getRegion().toUpperCase()),
         h('h1', {}, '支付订单'),
-        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总、退款；顶部可「手动赠送」或「手动支付」'),
+        h('div', { class: 'logs-hero-sub' }, '支付宝订单查询、收入汇总与退款统计；配置入口在上方工具栏'),
         h('div', { class: 'logs-hero-meta' },
           chip(rangeLabel),
           ...byProduct.map(([k, v]) => chip(`${PAY_PRODUCTS[k] || k} ${payMoney(v.amount)} / ${v.count} 笔`))),
@@ -6980,13 +6989,7 @@ function viewPay() {
         statCard('fa-yen-sign', '收入', s ? payMoney(s.paidAmount) : '…', num(s && s.paidCount) + ' 笔', { on: true }),
         statCard('fa-rotate-left', '退款', s ? payMoney(s.refundAmount) : '…', num(s && s.refundCount) + ' 笔'),
         statCard('fa-sack-dollar', '净收入', s ? payMoney(s.netAmount) : '…', '收入 − 退款'),
-        statCard('fa-gift', '免费试用', (() => {
-          const d = p.config && p.config.trialDays ? p.config.trialDays.cloud_storage : null;
-          return d == null || d === '' ? '点上方配置' : trialDaysLabel(d);
-        })(), '绑机自动发放', { onclick: () => goPaySub('trial') }),
-        statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '点上方处理', { onclick: () => goPaySub('4g') }),
-        statCard('fa-gift', '手动赠送', '补发天数', '不走支付宝', { onclick: () => goPaySub('grant') }),
-        statCard('fa-credit-card', '手动支付', '代用户下单', '拉起支付宝', { onclick: () => goPaySub('proxy') }),
+        statCard('fa-sim-card', '4G 待到账', num(s && s.fourGPending), '待处理笔数', { onclick: () => goPaySub('4g') }),
       ),
     ) : null,
     showOrders ? h('div', { class: 'glass logs-dock' },
