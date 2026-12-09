@@ -6756,8 +6756,7 @@ function viewPayProxy() {
   return h('div', { class: 'glass admin-panel pay-trial-panel' },
     h('div', { class: 'pay-trial-title' }, '手动支付 · 代用户下单'),
     h('div', { class: 'pay-trial-sub' },
-      '以目标用户身份创建电脑网站支付订单，新窗口打开支付宝；付完后权益发放到该用户账号 / 设备。',
-      h('span', { class: 'faint', style: { marginLeft: '8px' } }, 'debug ' + AHS_PAY_DEBUG_VER)),
+      '选择用户与设备后一键下单并打开支付宝；支付完成后权益发放到该用户账号 / 设备。'),
 
     h('div', { class: 'admin-form' },
       ...payUserDeviceFields(px, 'proxy'),
@@ -6791,31 +6790,15 @@ function viewPayProxy() {
     h('div', { class: 'admin-toolbar', style: { marginTop: '14px' } },
       h('button', {
         class: 'gbtn primary', type: 'button',
-        disabled: !!px.busy,
-        onclick: () => createProxyOrder(),
-      }, fa('fa-file-invoice'), px.busy ? ' 下单中…' : ' 1. 创建订单'),
-      h('button', {
-        class: 'gbtn primary', type: 'button',
-        disabled: !px.pendingPay,
-        onclick: () => openProxyAlipay(),
-      }, fa('fa-yen-sign'), ' 2. 打开支付宝收银台'),
+        disabled: !!px.busy || !px.planId,
+        onclick: () => payProxyNow(),
+      }, fa('fa-yen-sign'), px.busy ? ' 正在打开支付宝…' : ' 打开支付宝支付'),
       h('button', {
         class: 'gbtn', type: 'button', disabled: !!px.busy,
         onclick: () => reloadPay(),
       }, fa('fa-rotate'), ' 刷新套餐'),
     ),
-    px.pendingPay
-      ? h('div', {
-        class: 'pay-result-ok',
-        style: {
-          marginTop: '12px', padding: '12px 14px', borderRadius: '12px',
-          background: 'rgba(22,163,74,.12)', border: '1px solid rgba(22,163,74,.35)',
-          color: '#86efac', fontSize: '13px', lineHeight: '1.5',
-        },
-      },
-        `订单已创建：${px.pendingPay.orderNo || px.lastOrderNo || '—'}。请点击「2. 打开支付宝收银台」（若浏览器拦截弹窗，请允许本站弹窗后重试）。`)
-      : null,
-    px.lastOrderNo && !px.pendingPay
+    px.lastOrderNo
       ? h('div', { class: 'faint', style: { marginTop: '10px' } },
         '最近订单：',
         h('span', {
