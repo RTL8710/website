@@ -6,6 +6,7 @@ import {
 import { signIn, restoreSession, resolvedCreds, signOut, warmupAuth, currentIdToken } from '../lib/auth.js';
 import {
   listAllUsers, resolveUserRow, listAllDevices, listAllDeviceUsers, listDeviceUpgrades,
+  fetchMyDevices,
   listCloudRecordsAdmin, createDeviceUpgrade, updateDeviceUpgrade, deleteDeviceUpgrade,
   updateUserAdmin, deleteUserCompletely,
   updateDeviceAdmin, deleteDeviceCompletely,
@@ -15,13 +16,13 @@ import {
   isAwsCostRateLimitedError, AWS_COST_S3_CACHE_KEY,
   listAllLicenseBatches, createLicenseBatch, updateLicenseBatch,
   listDeviceLicensesByBatch, activateDeviceLicense,
-} from '../lib/graphql.js?v=20261202a';
+} from '../lib/graphql.js?v=20261209b';
 import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object } from '../lib/sigv4.js';
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
-import { payAdmin } from '../lib/pay-admin.js?v=20261209a';
-import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261209a';
+import { payAdmin } from '../lib/pay-admin.js?v=20261209b';
+import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261209b';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
@@ -29,7 +30,7 @@ import {
 } from './i18n.js';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
-const AHS_PAY_DEBUG_VER = '20261209a';
+const AHS_PAY_DEBUG_VER = '20261209b';
 console.log('[ahs-pay] admin.js loaded', AHS_PAY_DEBUG_VER, location.href);
 
 
@@ -496,14 +497,32 @@ function idsMatch(a, b) {
   if (sx && sy && (sx !== x || sy !== y) && sx.toLowerCase().replace(/-/g, '') === sy.toLowerCase().replace(/-/g, '')) return true;
   return false;
 }
+function digitsOnly(s) {
+  return String(s == null ? '' : s).replace(/\D/g, '');
+}
+/** 兼容 +86 / 86 前缀与纯 11 位手机号 */
+function phonesMatch(a, b) {
+  const da = digitsOnly(a);
+  const db = digitsOnly(b);
+  if (!da || !db) return false;
+  if (da === db) return true;
+  const strip86 = (d) => (d.length === 13 && d.indexOf('86') === 0 ? d.slice(2) : d);
+  const na = strip86(da);
+  const nb = strip86(db);
+  return na === nb || da.endsWith(db) || db.endsWith(da);
+}
 function findUserRow(id) {
   if (!id || !state.users) return null;
   const raw = String(id).trim();
   if (!raw) return null;
+  const dig = digitsOnly(raw);
+  const lower = raw.toLowerCase();
   return (state.users || []).find((x) => x && (
     idsMatch(x.awsUserID, raw) || idsMatch(x.id, raw)
-    || String(x.awsUserName || '').toLowerCase() === raw.toLowerCase()
-    || String(x.email || '').toLowerCase() === raw.toLowerCase()
+    || String(x.awsUserName || '').toLowerCase() === lower
+    || String(x.email || '').toLowerCase() === lower
+    || (dig && phonesMatch(x.phoneNumber, raw))
+    || (dig && phonesMatch(x.awsUserName, raw))
   )) || null;
 }
 function mergeUsers(rows) {
@@ -6222,20 +6241,27 @@ async function refreshGrantEntitlements() {
   }
 }
 
-function askPayGrant() {
+async function askPayGrant() {
   ensurePayExtras();
   const g = state.pay.grant;
   const user = String(g.user || '').trim();
-  const deviceID = String(g.deviceID || '').trim();
+  let deviceID = String(g.deviceID || '').trim();
   const productType = g.productType || 'cloud_storage';
   const days = Number(g.days);
   const reason = String(g.reason || '').trim() || '客服赠送';
-  if (!user) { toast('请填写手机号或 Cognito sub', 'err'); return; }
+  if (!user) { toast('请填写手机号或用户名', 'err'); return; }
   if (!(days > 0)) { toast('天数须大于 0', 'err'); return; }
-  if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); return; }
+  if (productType !== 'ai' && !deviceID) {
+    const list = await loadBoundDevicesForPay('grant', { silentToast: true });
+    deviceID = String(g.deviceID || '').trim();
+    if (!deviceID) {
+      if (list && list.length) toast('请从下拉列表选择设备', 'err');
+      return;
+    }
+  }
   state.confirm = {
     title: '确认赠送权益',
-    body: `用户：${user}\n设备：${deviceID || '—（账号级 AI）'}\n商品：${PAY_PRODUCTS[productType] || productType}\n天数：${days}\n原因：${reason}\n\n将立即写入 AppEntitlement，并留下 ADMIN# 审计记录。`,
+    body: `用户：${g.resolvedUserLabel || user}\n设备：${deviceID || '—（账号级 AI）'}\n商品：${PAY_PRODUCTS[productType] || productType}\n天数：${days}\n原因：${reason}\n\n将立即写入 AppEntitlement，并留下 ADMIN# 审计记录。`,
     okText: '确认赠送',
     onOk: async () => {
       state.confirm.busy = true;
@@ -6257,26 +6283,270 @@ function askPayGrant() {
   render();
 }
 
+function ensurePayBagDeviceFields(bag, defaults) {
+  if (!bag || typeof bag !== 'object') return;
+  Object.keys(defaults).forEach((k) => {
+    if (bag[k] === undefined) bag[k] = defaults[k];
+  });
+  if (bag.user == null) bag.user = '';
+  if (bag.deviceID == null) bag.deviceID = '';
+  if (!Array.isArray(bag.deviceOptions) && bag.deviceOptions !== null) bag.deviceOptions = null;
+  if (typeof bag.deviceBusy !== 'boolean') bag.deviceBusy = false;
+  if (bag.resolvedUserLabel == null) bag.resolvedUserLabel = '';
+}
+
 function ensurePayExtras() {
   const p = state.pay;
   if (!p.grant || typeof p.grant !== 'object') {
-    p.grant = { user: '', deviceID: '', productType: 'cloud_storage', days: '30', reason: '', busy: false };
+    p.grant = {
+      user: '', deviceID: '', productType: 'cloud_storage', days: '30', reason: '', busy: false,
+      deviceOptions: null, deviceBusy: false, resolvedUserLabel: '',
+    };
   } else {
-    if (p.grant.user == null) p.grant.user = '';
-    if (p.grant.deviceID == null) p.grant.deviceID = '';
-    if (!p.grant.productType) p.grant.productType = 'cloud_storage';
+    ensurePayBagDeviceFields(p.grant, {
+      productType: 'cloud_storage', days: '30', reason: '', busy: false,
+      deviceOptions: null, deviceBusy: false, resolvedUserLabel: '',
+    });
     if (p.grant.days == null || p.grant.days === '') p.grant.days = '30';
-    if (p.grant.reason == null) p.grant.reason = '';
     if (typeof p.grant.busy !== 'boolean') p.grant.busy = false;
   }
   if (!p.proxy || typeof p.proxy !== 'object') {
     p.proxy = {
       user: '', deviceID: '', productType: 'cloud_storage', planId: '',
       plans: null, busy: false, lastOrderNo: '', pendingPay: null,
+      deviceOptions: null, deviceBusy: false, resolvedUserLabel: '',
     };
-  } else if (!('pendingPay' in p.proxy)) {
-    p.proxy.pendingPay = null;
+  } else {
+    ensurePayBagDeviceFields(p.proxy, {
+      productType: 'cloud_storage', planId: '', plans: null, busy: false,
+      lastOrderNo: '', pendingPay: null,
+      deviceOptions: null, deviceBusy: false, resolvedUserLabel: '',
+    });
+    if (!('pendingPay' in p.proxy)) p.proxy.pendingPay = null;
   }
+}
+
+function payDevicePayId(dev) {
+  if (!dev) return '';
+  return String(dev.uuid || dev.id || '').trim();
+}
+
+function payDeviceOptionLabel(dev) {
+  if (!dev) return '—';
+  const name = dev.name || '未命名设备';
+  const id = payDevicePayId(dev);
+  const online = dev.online ? '在线' : '离线';
+  return `${name} · ${shortId(id) || '—'} · ${online}`;
+}
+
+function alertPayInfo(title, body) {
+  state.confirm = {
+    kind: 'partial',
+    title: title || '提示',
+    body: body || '',
+    okText: '知道了',
+    onOk: () => { state.confirm = null; render(); },
+  };
+  render();
+}
+
+/** 按手机号 / 用户名 / Cognito sub / User.id 解析用户行 */
+async function resolvePayUserRow(query) {
+  const q = String(query || '').trim();
+  if (!q) return null;
+  const dig = digitsOnly(q);
+  let row = findUserRow(q);
+  if (row) return row;
+
+  const filters = [];
+  if (dig && dig.length >= 7) {
+    filters.push({ phoneNumber: { eq: dig } });
+    filters.push({ awsUserName: { eq: dig } });
+  }
+  filters.push({ awsUserName: { eq: q } });
+  filters.push({ id: { eq: q } });
+  filters.push({ awsUserID: { eq: q } });
+  if (q.includes('@')) filters.push({ email: { eq: q } });
+
+  for (let i = 0; i < filters.length; i++) {
+    try {
+      const rows = await listAllUsers(filters[i]);
+      const hit = (rows || []).find(Boolean);
+      if (hit) {
+        mergeUsers([hit]);
+        return hit;
+      }
+    } catch (e) {
+      console.warn('[ahs-pay] resolvePayUserRow filter fail', filters[i], e && e.message);
+    }
+  }
+  try {
+    row = await resolveUserRow(q);
+    if (row) {
+      mergeUsers([row]);
+      return row;
+    }
+  } catch (e) {
+    console.warn('[ahs-pay] resolvePayUserRow resolveUserRow fail', e && e.message);
+  }
+  return null;
+}
+
+/**
+ * 按用户查绑定设备，写入 state.pay[kind].deviceOptions。
+ * @param {'proxy'|'grant'} kind
+ * @param {{ alertIfEmpty?: boolean, silentToast?: boolean }} opts
+ */
+async function loadBoundDevicesForPay(kind, opts) {
+  ensurePayExtras();
+  const o = opts || {};
+  const alertIfEmpty = o.alertIfEmpty !== false;
+  const bag = state.pay[kind];
+  if (!bag) return [];
+  const q = String(bag.user || '').trim();
+  if (!q) {
+    toast('请先填写用户手机号或名称', 'err');
+    return [];
+  }
+  if (bag.deviceBusy) return bag.deviceOptions || [];
+  bag.deviceBusy = true;
+  bag.deviceOptions = null;
+  bag.resolvedUserLabel = '';
+  render();
+  try {
+    const user = await resolvePayUserRow(q);
+    if (!user) {
+      bag.deviceOptions = [];
+      bag.deviceID = '';
+      alertPayInfo(
+        '未找到用户',
+        `没有匹配「${q}」的用户。\n请确认手机号 / 用户名 / Cognito sub，以及右上角区域是否选对。`,
+      );
+      return [];
+    }
+    bag.resolvedUserLabel = user.awsUserName || user.phoneNumber || user.email || shortId(user.id);
+    let devices = await fetchMyDevices(user.id);
+    if ((!devices || !devices.length) && Array.isArray(state.binds) && Array.isArray(state.devices)) {
+      const idSet = new Set(
+        (state.binds || [])
+          .filter((b) => b && (b.userId === user.id || idsMatch(b.userId, user.id)))
+          .map((b) => b.deviceId)
+          .filter(Boolean),
+      );
+      devices = (state.devices || []).filter((d) => d && idSet.has(d.id));
+    }
+    bag.deviceOptions = devices || [];
+    const validIds = bag.deviceOptions.map(payDevicePayId).filter(Boolean);
+    if (bag.deviceID && validIds.indexOf(bag.deviceID) < 0) bag.deviceID = '';
+    if (bag.deviceOptions.length === 1) {
+      bag.deviceID = payDevicePayId(bag.deviceOptions[0]);
+    }
+    console.log('[ahs-pay] bound devices', kind, {
+      user: bag.resolvedUserLabel,
+      userId: user.id,
+      count: bag.deviceOptions.length,
+      deviceID: bag.deviceID,
+    });
+    if (!bag.deviceOptions.length) {
+      if (alertIfEmpty) {
+        const needDev = (bag.productType || 'cloud_storage') !== 'ai';
+        alertPayInfo(
+          '用户未绑定设备',
+          `用户 ${bag.resolvedUserLabel}`
+            + (user.phoneNumber ? `（${user.phoneNumber}）` : '')
+            + ' 当前没有绑定任何设备。'
+            + (needDev
+              ? '\n云回放 / 4G 需要选择设备，请先让用户在 App 中绑定设备后再试。'
+              : '\n账号级 AI 权益可不选设备，可直接继续。'),
+        );
+      }
+    } else if (!o.silentToast) {
+      toast(`已加载 ${bag.deviceOptions.length} 台绑定设备`);
+    }
+    return bag.deviceOptions;
+  } catch (e) {
+    console.error('[ahs-pay] loadBoundDevicesForPay', e);
+    bag.deviceOptions = [];
+    toast('查询绑定设备失败：' + ((e && e.message) || e), 'err');
+    return [];
+  } finally {
+    bag.deviceBusy = false;
+    render();
+  }
+}
+
+function resetPayUserDevices(bag) {
+  if (!bag) return;
+  bag.deviceOptions = null;
+  bag.deviceID = '';
+  bag.resolvedUserLabel = '';
+  if ('pendingPay' in bag) bag.pendingPay = null;
+}
+
+function payUserDeviceFields(bag, kind) {
+  const opts = Array.isArray(bag.deviceOptions) ? bag.deviceOptions : null;
+  const needDev = (bag.productType || 'cloud_storage') !== 'ai';
+  const deviceSelectOpts = [];
+  if (opts == null) {
+    deviceSelectOpts.push(h('option', { value: '' }, bag.deviceBusy ? '正在查询绑定设备…' : '请先查询绑定设备'));
+  } else if (!opts.length) {
+    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '无绑定设备' : '无绑定设备（AI 可不选）'));
+  } else {
+    deviceSelectOpts.push(h('option', { value: '' }, needDev ? '请选择设备' : '可不选（账号级 AI）'));
+    opts.forEach((dev) => {
+      const id = payDevicePayId(dev);
+      if (!id) return;
+      deviceSelectOpts.push(h('option', {
+        value: id, selected: bag.deviceID === id,
+      }, payDeviceOptionLabel(dev)));
+    });
+  }
+  return [
+    h('div', { class: 'admin-field' },
+      h('label', {}, '用户（手机号 / 名称）'),
+      h('input', {
+        value: bag.user || '',
+        placeholder: '13800138000 或用户名',
+        oninput: (ev) => {
+          const next = ev.target.value;
+          if (next !== bag.user) {
+            bag.user = next;
+            resetPayUserDevices(bag);
+          } else {
+            bag.user = next;
+          }
+        },
+        onkeydown: (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            loadBoundDevicesForPay(kind);
+          }
+        },
+      }),
+    ),
+    h('div', { class: 'admin-field' },
+      h('label', {}, '绑定设备'),
+      h('div', { style: { display: 'flex', gap: '8px', alignItems: 'stretch' } },
+        h('select', {
+          style: { flex: '1' },
+          disabled: !!bag.deviceBusy || opts == null || (needDev && opts && !opts.length),
+          onchange: (ev) => { bag.deviceID = ev.target.value; render(); },
+        }, ...deviceSelectOpts),
+        h('button', {
+          class: 'gbtn', type: 'button',
+          disabled: !!bag.deviceBusy || !String(bag.user || '').trim(),
+          title: '按用户查询绑定设备',
+          onclick: () => loadBoundDevicesForPay(kind),
+        }, fa(bag.deviceBusy ? 'fa-circle-notch fa-spin' : 'fa-magnifying-glass'), bag.deviceBusy ? '' : ' 查询'),
+      ),
+      bag.resolvedUserLabel
+        ? h('div', { class: 'faint', style: { marginTop: '6px', fontSize: '12px' } },
+          `已匹配用户：${bag.resolvedUserLabel}`
+            + (opts ? ` · ${opts.length} 台设备` : ''))
+        : h('div', { class: 'faint', style: { marginTop: '6px', fontSize: '12px' } },
+          '填写手机号或用户名后点「查询」，从绑定列表选择设备'),
+    ),
+  ];
 }
 
 function viewPayGrant() {
@@ -6304,20 +6574,7 @@ function viewPayGrant() {
     h('div', { class: 'pay-trial-sub' },
       '按手机号或 Cognito sub 给指定设备补发云回放 / AI / 4G 天数。不走支付宝，立即生效，并写入 ADMIN# 审计单。'),
     h('div', { class: 'admin-form' },
-      h('div', { class: 'admin-field' },
-        h('label', {}, '用户（手机号 / sub）'),
-        h('input', {
-          value: g.user, placeholder: '13800138000 或 UUID',
-          oninput: (ev) => { g.user = ev.target.value; },
-        }),
-      ),
-      h('div', { class: 'admin-field' },
-        h('label', {}, '设备 ID（AI 可空）'),
-        h('input', {
-          value: g.deviceID, placeholder: 'device uuid',
-          oninput: (ev) => { g.deviceID = ev.target.value; },
-        }),
-      ),
+      ...payUserDeviceFields(g, 'grant'),
       h('div', { class: 'admin-field' },
         h('label', {}, '商品'),
         h('select', {
@@ -6371,7 +6628,7 @@ async function createProxyOrder() {
   ensurePayExtras();
   const px = state.pay.proxy;
   const user = String(px.user || '').trim();
-  const deviceID = String(px.deviceID || '').trim();
+  let deviceID = String(px.deviceID || '').trim();
   const productType = px.productType || 'cloud_storage';
   const planId = px.planId;
   console.log('[ahs-pay][proxy] createProxyOrder click', {
@@ -6380,9 +6637,17 @@ async function createProxyOrder() {
     busy: px.busy,
     region: getRegion(),
   });
-  if (!user) { toast('请填写手机号或 Cognito sub', 'err'); console.warn('[ahs-pay][proxy] abort: no user'); return; }
+  if (!user) { toast('请填写手机号或用户名', 'err'); console.warn('[ahs-pay][proxy] abort: no user'); return; }
   if (!planId) { toast('请先选择套餐（若列表为空请点刷新套餐）', 'err'); console.warn('[ahs-pay][proxy] abort: no planId'); return; }
-  if (productType !== 'ai' && !deviceID) { toast('云回放 / 4G 须填写设备 ID', 'err'); console.warn('[ahs-pay][proxy] abort: no deviceID'); return; }
+  if (productType !== 'ai' && !deviceID) {
+    const list = await loadBoundDevicesForPay('proxy', { silentToast: true });
+    deviceID = String(px.deviceID || '').trim();
+    if (!deviceID) {
+      if (list && list.length) toast('请从下拉列表选择设备', 'err');
+      console.warn('[ahs-pay][proxy] abort: no deviceID after lookup');
+      return;
+    }
+  }
   if (px.busy) { console.warn('[ahs-pay][proxy] abort: busy'); return; }
   px.busy = true;
   px.pendingPay = null;
@@ -6472,25 +6737,19 @@ function viewPayProxy() {
       value: pl.id, selected: px.planId === pl.id,
     }, `${pl.title || pl.id} · ¥${pl.priceYuan}${pl.testOnly ? '（测试）' : ''}`));
   const selected = (plans || []).find((pl) => pl.id === px.planId);
+  console.log('[ahs-pay][proxy] viewPayProxy render', AHS_PAY_DEBUG_VER, {
+    planId: px.planId,
+    plans: Array.isArray(plans) ? plans.length : plans,
+    pending: !!(px.pendingPay && px.pendingPay.orderNo),
+  });
   return h('div', { class: 'glass admin-panel pay-trial-panel' },
     h('div', { class: 'pay-trial-title' }, '手动支付 · 代用户下单'),
     h('div', { class: 'pay-trial-sub' },
-      '以目标用户身份创建电脑网站支付订单，新窗口打开支付宝；付完后权益发放到该用户账号 / 设备。'),
+      '以目标用户身份创建电脑网站支付订单，新窗口打开支付宝；付完后权益发放到该用户账号 / 设备。',
+      h('span', { class: 'faint', style: { marginLeft: '8px' } }, 'debug ' + AHS_PAY_DEBUG_VER)),
+
     h('div', { class: 'admin-form' },
-      h('div', { class: 'admin-field' },
-        h('label', {}, '用户（手机号 / sub）'),
-        h('input', {
-          value: px.user || '', placeholder: '13800138000 或 UUID',
-          oninput: (ev) => { px.user = ev.target.value; },
-        }),
-      ),
-      h('div', { class: 'admin-field' },
-        h('label', {}, '设备 ID（AI 可空）'),
-        h('input', {
-          value: px.deviceID || '', placeholder: 'device uuid',
-          oninput: (ev) => { px.deviceID = ev.target.value; },
-        }),
-      ),
+      ...payUserDeviceFields(px, 'proxy'),
       h('div', { class: 'admin-field' },
         h('label', {}, '商品'),
         h('select', {
