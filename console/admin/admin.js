@@ -20,13 +20,17 @@ import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object }
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
-import { payAdmin } from '../lib/pay-admin.js?v=20261208log';
-import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261208log';
+import { payAdmin } from '../lib/pay-admin.js?v=20261209a';
+import { openAlipayCheckout } from '../lib/alipay-form.js?v=20261209a';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
+
+/** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
+const AHS_PAY_DEBUG_VER = '20261209a';
+console.log('[ahs-pay] admin.js loaded', AHS_PAY_DEBUG_VER, location.href);
 
 
 // 运维侧远程客户端（跳板分配；与设备远程分列展示）
