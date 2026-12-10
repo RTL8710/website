@@ -169,8 +169,8 @@
         else location.href = plansHref();
       };
       if (inApp) {
-        // 通知原生弹成功提示并关闭 WebView；稍延迟让用户先看到本页成功态
-        setTimeout(() => notifyAppPayOk(orderNo), 600);
+        // 立刻通知原生关页回主页，避免长时间停在支付等待
+        notifyAppPayOk(orderNo);
       }
     }
 
@@ -193,7 +193,7 @@
       let n = 0;
       window.__ahsBgPoll = setInterval(async () => {
         n += 1;
-        if (n > 48 || window.__ahsPayResultShown) {
+        if (n > 60 || window.__ahsPayResultShown) {
           stopBgPoll();
           return;
         }
@@ -207,48 +207,81 @@
             showPayClosed(orderNo);
           }
         } catch (_) {}
-      }, 2500);
+      }, 1500);
     }
 
+    /** 快速查单：立即首查 + 短间隔；超时后软等待并后台继续轮询，避免「一直等待」。 */
     async function pollPaid(orderNo) {
-      if (!orderNo || window.__ahsPayResultShown) return;
+      if (!orderNo || window.__ahsPayResultShown || window.__ahsPolling) return;
+      window.__ahsPolling = true;
+      const inApp = inAppWebView();
+      const maxAttempts = 6;
+      const gapMs = 400;
       el('badge').textContent = '支付结果';
       el('title').textContent = '正在确认支付结果';
-      el('lead').textContent = '正在向服务端查单，请稍候…';
+      el('lead').textContent = '已从支付宝返回，正在快速查单…';
       el('payBtn').disabled = true;
       el('payHint').innerHTML =
         '<div class="pay-result-wait">正在确认付款结果…<br>订单 ' + orderNo + '</div>';
-      for (let i = 0; i < 12; i++) {
-        if (window.__ahsPayResultShown) return;
-        try {
-          const s = await queryOrder(orderNo);
-          if (s.paid) {
-            showPaidSuccess(orderNo);
-            return;
-          }
-          if (s.tradeStatus === 'TRADE_CLOSED' || s.closed) {
-            showPayClosed(orderNo);
-            return;
-          }
-        } catch (e) {
+      try {
+        for (let i = 0; i < maxAttempts; i++) {
+          if (window.__ahsPayResultShown) return;
           el('payHint').innerHTML =
-            '<div class="pay-result-wait">查单中… ' + (e.message || '') + '</div>';
+            '<div class="pay-result-wait">正在确认付款结果（' +
+            (i + 1) +
+            '/' +
+            maxAttempts +
+            '）…<br>订单 ' +
+            orderNo +
+            '</div>';
+          try {
+            const s = await queryOrder(orderNo);
+            if (s.paid) {
+              showPaidSuccess(orderNo);
+              return;
+            }
+            if (s.tradeStatus === 'TRADE_CLOSED' || s.closed) {
+              showPayClosed(orderNo);
+              return;
+            }
+          } catch (e) {
+            el('payHint').innerHTML =
+              '<div class="pay-result-wait">查单中… ' + (e.message || '') + '</div>';
+          }
+          if (i < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, gapMs));
+          }
         }
-        await new Promise((r) => setTimeout(r, 2000));
+        if (window.__ahsPayResultShown) return;
+        el('title').textContent = '结果确认中';
+        el('lead').textContent = inApp
+          ? '若您已在支付宝完成付款，权益通常很快到账。可返回 App，我们会继续后台确认。'
+          : '若您已付款，权益通常很快到账；也可点下方重新查询。';
+        el('payHint').innerHTML =
+          '<div class="pay-result-wait">暂未立刻查到成功（支付宝到账可能有几秒延迟）。后台仍在确认中…</div>';
+        el('payBtn').disabled = false;
+        if (inApp) {
+          el('payBtn').textContent = '返回 App';
+          el('payBtn').className = 'btn btn-primary btn-block';
+          el('payBtn').onclick = () => {
+            try {
+              if (window.AhsPayBridge && AhsPayBridge.postMessage) {
+                AhsPayBridge.postMessage('PAY_RESULT:pending:' + String(orderNo || ''));
+              }
+            } catch (_) {}
+          };
+        } else {
+          el('payBtn').textContent = '重新查询';
+          el('payBtn').onclick = () => {
+            window.__ahsPayResultShown = false;
+            window.__ahsPolling = false;
+            pollPaid(orderNo);
+          };
+        }
+        startBackgroundPoll(orderNo);
+      } finally {
+        window.__ahsPolling = false;
       }
-      if (window.__ahsPayResultShown) return;
-      el('title').textContent = '结果确认中';
-      el('lead').textContent = '若您已付款，权益通常会在几分钟内到账。';
-      el('payHint').innerHTML =
-        '<div class="pay-result-wait">暂未查到付款成功。若已扣款请稍后在 App「我的订单」查看；也可点下方重新查询。</div>';
-      el('payBtn').textContent = '重新查询';
-      el('payBtn').disabled = false;
-      el('payBtn').onclick = () => {
-        window.__ahsPayResultShown = false;
-        pollPaid(orderNo);
-      };
-      // 继续后台轻量轮询，用户从支付宝返回时也能自动变成功
-      startBackgroundPoll(orderNo);
     }
 
     /** App 从支付宝回到前台时由原生注入调用；浏览器 visibility 也会触发。 */

@@ -6850,18 +6850,68 @@ function viewPay() {
   h('span', { class: 's' }, sub));
 
   const byProduct = Object.entries((p.stats && p.stats.byProduct) || {});
-  const byDay = Object.entries((p.stats && p.stats.byDay) || {}).sort((a, b) => a[0].localeCompare(b[0])).slice(-31);
-  const maxDay = Math.max(1, ...byDay.map(([, v]) => v.amount));
-  const trend = byDay.length > 1 ? h('div', { class: 'glass logs-dock', style: { flexDirection: 'column', alignItems: 'stretch', gap: '8px' } },
-    h('div', { class: 'faint', style: { fontSize: '12px' } }, '每日收入（北京时间）'),
-    h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: '3px', height: '72px' } },
-      ...byDay.map(([day, v]) => h('div', {
-        title: `${day}  收入 ${payMoney(v.amount)} / ${v.count} 笔${v.refund ? '  退款 ' + payMoney(v.refund) : ''}`,
-        style: {
-          flex: '1', minWidth: '4px', borderRadius: '3px 3px 0 0', background: 'var(--accent)', opacity: '0.75',
-          height: Math.max(2, Math.round((v.amount / maxDay) * 72)) + 'px',
+  // 按「付款日（北京时间）」汇总的柱状图：每根柱 = 当天已付金额；无付款日高度接近 0。
+  const byDayMap = (p.stats && p.stats.byDay) || {};
+  const dayKeysRaw = Object.keys(byDayMap).sort();
+  const fillDays = (() => {
+    const span = p.range === 'today' ? 1 : (p.range === '7d' ? 7 : (p.range === '30d' ? 30 : 0));
+    if (!span) return dayKeysRaw.slice(-31);
+    const out = [];
+    const now = new Date(Date.now() + 8 * 3600_000);
+    for (let i = span - 1; i >= 0; i--) {
+      const d = new Date(now.getTime() - i * 86400_000);
+      out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
+  })();
+  const byDay = fillDays.map((day) => [day, byDayMap[day] || { amount: 0, count: 0, refund: 0 }]);
+  const maxDay = Math.max(1, ...byDay.map(([, v]) => Number(v.amount) || 0));
+  const peak = byDay.reduce((best, cur) => ((Number(cur[1].amount) || 0) > (Number(best[1].amount) || 0) ? cur : best), ['', { amount: 0, count: 0 }]);
+  const trend = byDay.length ? h('div', { class: 'glass logs-dock', style: { flexDirection: 'column', alignItems: 'stretch', gap: '10px' } },
+    h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', alignItems: 'baseline' } },
+      h('div', {},
+        h('div', { style: { fontSize: '13px', fontWeight: '700' } }, '每日收入柱状图（北京时间）'),
+        h('div', { class: 'faint', style: { fontSize: '11.5px', marginTop: '2px' } },
+          '每根柱 = 当天「已付款」金额；矮柱≈当天无收入，高柱=当天有付款。鼠标悬停可看明细。'),
+      ),
+      Number(peak[1].amount) > 0
+        ? h('div', { class: 'faint', style: { fontSize: '12px' } },
+            `最高日 ${peak[0].slice(5)} · ${payMoney(peak[1].amount)} / ${peak[1].count || 0} 笔`)
+        : h('div', { class: 'faint', style: { fontSize: '12px' } }, '所选范围内暂无付款'),
+    ),
+    h('div', {
+      style: {
+        display: 'flex', alignItems: 'flex-end', gap: byDay.length > 14 ? '2px' : '6px',
+        height: '96px', padding: '0 2px', borderBottom: '1px solid color-mix(in srgb, var(--line) 70%, transparent)',
+      },
+    },
+      ...byDay.map(([day, v]) => {
+        const amt = Number(v.amount) || 0;
+        const hPx = amt > 0 ? Math.max(8, Math.round((amt / maxDay) * 88)) : 2;
+        const md = day.slice(5);
+        return h('div', {
+          title: `${day}\n收入 ${payMoney(amt)} / ${v.count || 0} 笔${v.refund ? `\n退款 ${payMoney(v.refund)}` : ''}`,
+          style: {
+            flex: '1', minWidth: '6px', maxWidth: '36px', display: 'flex', flexDirection: 'column',
+            alignItems: 'center', justifyContent: 'flex-end', gap: '4px', height: '100%',
+          },
         },
-      }))),
+          amt > 0 && byDay.length <= 14
+            ? h('div', { style: { fontSize: '9px', color: 'var(--accent)', fontWeight: '700', lineHeight: '1' } }, payMoney(amt))
+            : null,
+          h('div', {
+            style: {
+              width: '100%', borderRadius: '4px 4px 0 0',
+              background: amt > 0 ? 'var(--accent)' : 'color-mix(in srgb, var(--muted) 35%, transparent)',
+              opacity: amt > 0 ? '0.88' : '0.45',
+              height: hPx + 'px',
+            },
+          }),
+          h('div', {
+            class: 'faint',
+            style: { fontSize: byDay.length > 14 ? '9px' : '10px', lineHeight: '1', whiteSpace: 'nowrap' },
+          }, md));
+      })),
   ) : null;
 
   const rangeSel = h('select', {}, ...PAY_RANGES.map(([v, l]) => h('option', { value: v, selected: p.range === v }, l)));
