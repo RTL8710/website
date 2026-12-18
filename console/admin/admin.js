@@ -28,6 +28,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
+import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261218a';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -1074,7 +1075,10 @@ async function loadTab(id) {
     else if (id === 'remote') { await ensure('devices', { lite: true }); }
     else if (id === 'records') { await ensure('devices'); await ensure('records'); }
     else if (id === 'ota') { await ensure('devices'); await ensure('packages'); }
-    else if (id === 'logs') {
+    else if (id === 'fleet') {
+      try { await ensure('devices'); } catch (_) { if (!state.devices) state.devices = []; }
+      await loadFleetState(state);
+    } else if (id === 'logs') {
       try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
       await ensure('diagLogs');
       await hydrateLogUsers();
@@ -7074,6 +7078,7 @@ function render() {
   else if (state.tab === 'pay') body = viewPay();
   else if (state.tab === 'records') body = viewRecords();
   else if (state.tab === 'logs') body = viewLogs();
+  else if (state.tab === 'fleet') body = viewFleet(state, { toast, render });
   else if (state.tab === 'cloudsub' || state.tab === 'agora' || state.tab === 'aws') body = viewCloudSub();
   else body = viewOta();
   shell(body);
