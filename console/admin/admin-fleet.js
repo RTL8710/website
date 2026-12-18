@@ -241,6 +241,18 @@ function buildCodeOptions(state, fleet) {
 }
 
 const SEV_COLOR = { critical: '#ef4444', error: '#f97316', warn: '#f59e0b', warning: '#f59e0b', info: '#38bdf8' };
+const SEV_RANK = { critical: 0, fatal: 0, error: 1, warn: 2, warning: 2, info: 3 };
+// 只有严重级别的问题需要人处理；仅警告的报告归为观察。
+const MAJOR_SEV = new Set(['critical', 'fatal', 'error']);
+const sevOf = (f) => String((f && f.severity) || '').toLowerCase();
+function majorFindings(r) {
+  return ((r && r.findings) || []).filter((f) => MAJOR_SEV.has(sevOf(f)));
+}
+function primaryFinding(r, onlyMajor) {
+  const list = (onlyMajor ? majorFindings(r) : ((r && r.findings) || [])).slice();
+  list.sort((a, b) => ((SEV_RANK[sevOf(a)] ?? 9) - (SEV_RANK[sevOf(b)] ?? 9)) || ((b.count || 0) - (a.count || 0)));
+  return list[0] || null;
+}
 const STATUS_COLOR = { APPROVED: '#22c55e', REJECTED: '#ef4444' };
 const CAMPAIGN_COLOR = { OTA_TEST: '#f59e0b', OBSERVE_POST: '#a78bfa' };
 const JOB_COLOR = { WAITING_BRAIN: '#f59e0b', APPROVED: '#22c55e', OBSERVE: '#a78bfa' };
@@ -427,6 +439,7 @@ function stageOf(fleet, r) {
   const newCand = !!cand && (!lastC || String(cand.builtAt || '') > String(lastC.createdAt || ''));
 
   if (r.status === 'REJECTED') return { key: 'rejected', label: '已驳回', tone: '#ef4444', icon: 'fa-circle-xmark', hint: '这份报告已驳回，无需处理。' };
+  if (r.status !== 'APPROVED' && !majorFindings(r).length) return { key: 'observe', label: '仅观察', tone: '#94a3b8', icon: 'fa-eye', hint: '只有警告或没有故障，不需要处理。' };
   if (r.status !== 'APPROVED') return { key: 'review', label: '待你审批', tone: '#38bdf8', icon: 'fa-file-lines', hint: '确认问题真实存在就批准；误报或暂不处理就驳回。' };
   if (running) return { key: 'testing', label: '测试中', tone: '#f59e0b', icon: 'fa-rocket', hint: `测试机 ${running.deviceId || ''} 正在升级到 ${running.packageVersion || ''}，等待观察期结束，无需操作。` };
   if (newCand) return { key: 'ready', label: '可以测试', tone: '#22c55e', icon: 'fa-box-archive', hint: `修复包 ${cand.packageVersion} 已就绪，下发到测试机验证；验证通过后再考虑正式推送。` };
@@ -472,7 +485,6 @@ export function viewFleet(state, api) {
   });
 
   const stageMap = new Map(allReports.map((r) => [r.reportId, stageOf(fleet, r)]));
-  const todoN = allReports.filter((r) => TODO_KEYS.includes(stageMap.get(r.reportId).key)).length;
   const activeReports = allReports
     .filter((r) => ACTIVE_KEYS.includes(stageMap.get(r.reportId).key))
     .sort((a, b) => (ORDER[stageMap.get(a.reportId).key] - ORDER[stageMap.get(b.reportId).key]));
@@ -489,24 +501,31 @@ export function viewFleet(state, api) {
     api.render();
   };
 
-  const approve = async (report, decision) => {
+  // items: [{ r, decision: 'approve' | 'reject', note }]，一次性落库。
+  const decideMany = async (items, okText) => {
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能批准'), 'err'); return; }
-    report.status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
-    report.approvedBy = actor;
-    report.approvedAt = new Date().toISOString();
-    for (const job of fleet.jobs || []) {
-      if (job.jobId === report.jobId) job.state = report.status === 'APPROVED' ? 'APPROVED' : 'OBSERVE';
+    if (!items.length) return;
+    const now = new Date().toISOString();
+    for (const { r, decision, note } of items) {
+      r.status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+      r.approvedBy = actor;
+      r.approvedAt = now;
+      if (note) r.approveNote = note;
+      for (const job of fleet.jobs || []) {
+        if (job.jobId === r.jobId) job.state = r.status === 'APPROVED' ? 'APPROVED' : 'OBSERVE';
+      }
+      audit(fleet, actor, r.status.toLowerCase(), r.reportId, note || '');
     }
-    audit(fleet, actor, report.status.toLowerCase(), report.reportId, '');
     state.fleetReportView = null;
     try {
       await saveFleetState(state);
-      api.toast(report.status);
+      api.toast(okText || items[0].r.status);
     } catch (e) {
       api.toast((e && e.message) || String(e), 'err');
     }
     api.render();
   };
+  const approve = (report, decision) => decideMany([{ r: report, decision }]);
 
   const addAllow = async (kind) => {
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能改名单'), 'err'); return; }
@@ -710,7 +729,11 @@ export function viewFleet(state, api) {
     const st = stageOf(fleet, r);
     const findings = r.findings || [];
     const devices = r.devices || [];
-    const title = (findings[0] && findings[0].code) ? findings[0].code + (devices[0] ? ' · ' + devName(devices[0]) : '') : (r.reportId || '—');
+    const pf = primaryFinding(r, false);
+    const who = devices[0] ? devName(devices[0]) : '';
+    const title = pf && pf.code
+      ? pf.code + (who ? ' · ' + who : '')
+      : label('fleetNoFault', '无故障') + (who ? ' · ' + who : '');
     const side = [];
     if (st.key === 'review') {
       side.push(btn(label('fleetApprove', '批准'), () => approve(r, 'approve'), { class: 'gbtn btn-sm primary' }));
@@ -839,18 +862,96 @@ export function viewFleet(state, api) {
     ),
   );
 
+  // ---- 待审批按故障码归类 ----
+  const reviewReports = activeReports.filter((r) => stageMap.get(r.reportId).key === 'review');
+  const otherActive = activeReports.filter((r) => stageMap.get(r.reportId).key !== 'review');
+  const groupMap = new Map();
+  for (const r of reviewReports) {
+    const pf = primaryFinding(r, true);
+    const code = (pf && pf.code) || '—';
+    if (!groupMap.has(code)) groupMap.set(code, { code, sev: sevOf(pf), reports: [] });
+    groupMap.get(code).reports.push(r);
+  }
+  const groups = [...groupMap.values()];
+  for (const g of groups) {
+    g.reports.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    g.devices = new Set(g.reports.flatMap((r) => r.devices || []));
+    g.hits = g.reports.reduce((n, r) => n + majorFindings(r).filter((f) => f.code === g.code).reduce((m, f) => m + (f.count || 0), 0), 0);
+  }
+  groups.sort((a, b) => ((SEV_RANK[a.sev] ?? 9) - (SEV_RANK[b.sev] ?? 9)) || (b.reports.length - a.reports.length));
+  const observeN = allReports.filter((r) => stageMap.get(r.reportId).key === 'observe').length;
+
+  const approveGroup = (g) => {
+    const [keep, ...rest] = g.reports;
+    return decideMany([
+      { r: keep, decision: 'approve' },
+      ...rest.map((r) => ({ r, decision: 'reject', note: '合并到 ' + keep.reportId })),
+    ], label('fleetGroupApproved', '已批准，同类报告已合并'));
+  };
+  const rejectReports = (list, what) => {
+    if (!list.length) return;
+    if (!window.confirm(label('fleetRejectConfirm', '确定驳回') + ' ' + what + '（' + list.length + ' ' + label('fleetReportsUnit', '份报告') + '）？')) return;
+    decideMany(list.map((r) => ({ r, decision: 'reject', note: 'bulk-reject' })), label('fleetRejected', '已驳回'));
+  };
+
+  state.fleetGroupOpen = state.fleetGroupOpen || {};
+  const groupCard = (g) => {
+    const open = !!state.fleetGroupOpen[g.code];
+    const latest = g.reports[0];
+    const devs = [...g.devices];
+    const card = itemCard({
+      icon: 'fa-triangle-exclamation',
+      code: g.code + (devs.length === 1 ? ' · ' + devName(devs[0]) : ''),
+      on: true,
+      onOpen: () => openReport(latest),
+      metas: [
+        chip(label('fleetReview', '待你审批'), '#38bdf8'),
+        chip(g.sev || 'error', SEV_COLOR[g.sev] || '#f97316'),
+        metaText(g.reports.length + ' ' + label('fleetReportsUnit', '份报告') + ' · ' + devs.length + ' ' + label('fleetDevicesUnit', '台设备')
+          + ' · ' + label('fleetHits', '共') + ' ' + g.hits + ' ' + label('fleetHitsUnit', '次')),
+        metaText(label('fleetLatest', '最近') + ' ' + fmtTime(latest.updatedAt)),
+      ],
+      hint: label('fleetNextStep', '下一步') + '：' + (g.reports.length > 1
+        ? label('fleetGroupHint', '同一类问题。确认真实存在就批准（保留最新一份，其余自动合并）；误报就全部驳回。')
+        : label('fleetSingleHint', '确认问题真实存在就批准；误报或暂不处理就驳回。')),
+      side: [
+        btn(label('fleetApprove', '批准'), () => approveGroup(g), { class: 'gbtn btn-sm primary' }),
+        btn(g.reports.length > 1 ? label('fleetRejectGroup', '全部驳回') : label('fleetReject', '驳回'),
+          () => (g.reports.length > 1 ? rejectReports(g.reports, g.code) : approve(latest, 'reject')), { class: 'gbtn btn-sm danger' }),
+        g.reports.length > 1
+          ? btn(open ? label('fleetCollapse', '收起') : label('fleetExpand', '展开 ') + g.reports.length, () => {
+            state.fleetGroupOpen[g.code] = !open; api.render();
+          })
+          : btn(label('fleetView', '查看详情'), () => openReport(latest)),
+      ],
+    });
+    if (!open) return card;
+    return h('div', {},
+      card,
+      h('div', { style: { marginLeft: '28px', marginTop: '6px' } }, stack(g.reports.map(reportRow))));
+  };
+
+  const todoN = groups.length + otherActive.filter((r) => TODO_KEYS.includes(stageMap.get(r.reportId).key)).length;
+
   // ---- 待处理列表 ----
   const todoBar = h('div', { class: 'glass logs-dock' },
     h('b', { style: { fontSize: '15px' } }, todoN > 0
       ? label('fleetTodoCount', '待你处理 ') + todoN + label('fleetTodoUnit', ' 件')
+        + (reviewReports.length > groups.length ? '（' + reviewReports.length + ' ' + label('fleetReportsUnit', '份报告') + '）' : '')
       : label('fleetTodoNone', '暂时没有需要你处理的问题')),
-    metaText(label('fleetProcessing', '进行中 ') + activeReports.filter((r) => !TODO_KEYS.includes(stageMap.get(r.reportId).key)).length
-      + ' · ' + label('fleetWaiting', '待分析') + ' ' + waiting, { marginLeft: 'auto' }),
+    metaText(label('fleetProcessing', '进行中 ') + otherActive.filter((r) => !TODO_KEYS.includes(stageMap.get(r.reportId).key)).length
+      + ' · ' + label('fleetWaiting', '待分析') + ' ' + waiting
+      + ' · ' + label('fleetObserveN', '仅警告已忽略') + ' ' + observeN, { marginLeft: 'auto' }),
+    reviewReports.length && canAct
+      ? btn(label('fleetRejectAll', '全部驳回') + ' (' + reviewReports.length + ')',
+        () => rejectReports(reviewReports, label('fleetAllReview', '全部待审批报告')), { class: 'gbtn btn-sm danger' })
+      : null,
   );
-  const todoList = activeReports.length
-    ? stack(activeReports.map(todoCard))
+  const todoCards = [...groups.map(groupCard), ...otherActive.map(todoCard)];
+  const todoList = todoCards.length
+    ? stack(todoCards)
     : emptyCard('fa-circle-check', label('fleetNoTodo', '一切正常'),
-      label('fleetNoTodoHint', '设备日志上云后，分析大脑会生成报告，有需要你处理的问题时会出现在这里。'));
+      label('fleetNoTodoHint', '只有严重故障（critical / error）需要你处理；仅警告的报告会自动归为观察，可在「全部报告」里查看。'));
 
   // ---- 高级设置（默认折叠） ----
   const modeSeg = h('div', { class: 'seg' },
@@ -938,7 +1039,7 @@ export function viewFleet(state, api) {
   }, ...advTabs.map(([id, text]) => h('button', {
     type: 'button',
     role: 'tab',
-    class: 'seg-btn' + (advTab === id ? ' is-active' : ''),
+    class: advTab === id ? 'on' : '',
     'aria-selected': advTab === id ? 'true' : 'false',
     onclick: () => setAdvTab(id),
   }, text)));
