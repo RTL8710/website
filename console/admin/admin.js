@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261218d';
+import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261218e';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -1083,6 +1083,7 @@ async function loadTab(id) {
     else if (id === 'records') { await ensure('devices'); await ensure('records'); }
     else if (id === 'ota') { await ensure('devices'); await ensure('packages'); }
     else if (id === 'fleet') {
+      try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
       try { await ensure('devices'); } catch (_) { if (!state.devices) state.devices = []; }
       await loadFleetState(state);
     } else if (id === 'logs') {

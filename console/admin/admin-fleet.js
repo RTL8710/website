@@ -109,6 +109,17 @@ export async function loadFleetState(state) {
   }
   state.fleet = fleet;
   state.fleetFilter = state.fleetFilter || { device: '', code: '', q: '' };
+  if (!state.fleetFaultCatalog) {
+    try {
+      const res = await fetch('../device/fault-catalog.json', { cache: 'no-cache' });
+      if (res.ok) {
+        const data = await res.json();
+        state.fleetFaultCatalog = Array.isArray(data && data.faults) ? data.faults : [];
+      }
+    } catch (_) {
+      state.fleetFaultCatalog = [];
+    }
+  }
   return fleet;
 }
 
@@ -144,13 +155,96 @@ function input(value, oninput, placeholder) {
 }
 
 // 筛选输入：onchange 触发重绘（回车或失焦），避免逐字重绘丢失焦点。
-function filterInput(value, onchange, placeholder) {
-  return h('input', {
-    type: 'search',
+function searchBox(value, onchange, placeholder) {
+  return h('div', { class: 'logs-search' },
+    h('i', { class: 'fa-solid fa-magnifying-glass' }),
+    h('input', {
+      type: 'search',
+      value: value || '',
+      placeholder: placeholder || '',
+      onchange: (e) => onchange(e.target.value),
+    }));
+}
+
+function selectBox(value, options, onchange, placeholder, opts) {
+  const wrap = opts && opts.field;
+  const sel = h('select', {
     value: value || '',
-    placeholder: placeholder || '',
+    style: Object.assign({ maxWidth: '320px' }, (opts && opts.style) || {}),
     onchange: (e) => onchange(e.target.value),
-  });
+  },
+  h('option', { value: '', selected: !value }, placeholder || '—'),
+  ...(options || []).map((o) => h('option', { value: o.value, selected: value === o.value }, o.label)));
+  return wrap ? h('div', { class: 'admin-field' }, sel) : sel;
+}
+
+function buildUserOptions(state, actor) {
+  const map = new Map();
+  const add = (id, text) => {
+    const k = String(id || '').trim();
+    if (!k || map.has(k)) return;
+    map.set(k, text ? `${k} · ${text}` : k);
+  };
+  for (const u of state.users || []) {
+    if (!u) continue;
+    const id = u.awsUserName || u.phoneNumber || u.email || u.id;
+    const extra = [u.nickName || u.name, u.email && u.email !== id ? u.email : ''].filter(Boolean).join(' / ');
+    add(id, extra);
+  }
+  add(actor, label('fleetCurrentUser', '当前账号'));
+  return [...map.entries()].map(([value, text]) => ({ value, label: text }));
+}
+
+function buildDeviceOptions(state, fleet) {
+  const map = new Map();
+  const add = (id, name) => {
+    const k = String(id || '').trim();
+    if (!k || map.has(k)) return;
+    const short = k.length > 14 ? k.slice(0, 8) + '…' + k.slice(-4) : k;
+    map.set(k, name && name !== k ? `${name} (${short})` : k);
+  };
+  for (const d of state.devices || []) {
+    if (!d) continue;
+    const id = d.uuid || d.deviceUuid || d.id;
+    add(id, d.name || d.deviceName || '');
+  }
+  for (const r of (fleet && fleet.reports) || []) {
+    for (const id of (r && r.devices) || []) add(id, '');
+  }
+  for (const x of (fleet && fleet.allowlists && fleet.allowlists.device) || []) {
+    if (x && x.id) add(x.id, '');
+  }
+  return [...map.entries()].map(([value, text]) => ({ value, label: text }));
+}
+
+function buildCodeOptions(state, fleet) {
+  const map = new Map();
+  const add = (code, title) => {
+    const k = String(code || '').trim();
+    if (!k) return;
+    if (!map.has(k) || (title && map.get(k) === k)) {
+      map.set(k, title ? `${k} · ${title}` : k);
+    }
+  };
+  for (const f of state.fleetFaultCatalog || []) {
+    if (!f || !f.code) continue;
+    const zh = (f.title_i18n && f.title_i18n.zh) || f.title || '';
+    add(f.code, zh);
+  }
+  for (const c of (fleet && fleet.catalogOverlay) || []) {
+    if (c && c.code) add(c.code, c.title || '');
+  }
+  for (const r of (fleet && fleet.reports) || []) {
+    for (const f of (r && r.findings) || []) {
+      if (f && f.code) add(f.code, '');
+    }
+    for (const p of (r && r.proposedCodes) || []) {
+      if (p && p.code) add(p.code, p.title || '');
+    }
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([value, text]) => ({ value, label: text }));
 }
 
 const MONO = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px' };
@@ -378,7 +472,22 @@ export function viewFleet(state, api) {
     fleet.allowlists[kind].push({
       kind, id, enabled: true, role: kind === 'device' ? 'test' : '', note: '', updatedBy: actor,
     });
+    if (state.fleetDraft) state.fleetDraft[kind] = '';
     audit(fleet, actor, 'allowlist-add', kind + ':' + id, '');
+    try {
+      await saveFleetState(state);
+      api.toast(label('fleetSaved', '已保存'));
+    } catch (e) {
+      api.toast((e && e.message) || String(e), 'err');
+    }
+    api.render();
+  };
+
+  const removeAllow = async (kind, id) => {
+    if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能改名单'), 'err'); return; }
+    fleet.allowlists = fleet.allowlists || { person: [], device: [], code: [] };
+    fleet.allowlists[kind] = (fleet.allowlists[kind] || []).filter((x) => x.id !== id);
+    audit(fleet, actor, 'allowlist-remove', kind + ':' + id, '');
     try {
       await saveFleetState(state);
       api.toast(label('fleetSaved', '已保存'));
@@ -614,12 +723,24 @@ export function viewFleet(state, api) {
     });
   };
 
+  const userOptions = buildUserOptions(state, actor);
+  const deviceOptions = buildDeviceOptions(state, fleet);
+  const codeOptions = buildCodeOptions(state, fleet);
+  const hasFilter = !!(filter.device || filter.code || filter.q);
+
   const reviewTab = () => [
     h('div', { class: 'glass logs-dock' },
-      filterInput(filter.device, (v) => { state.fleetFilter.device = v; api.render(); }, label('fleetDevice', '设备')),
-      filterInput(filter.code, (v) => { state.fleetFilter.code = v; api.render(); }, label('fleetCode', '故障码')),
-      filterInput(filter.q, (v) => { state.fleetFilter.q = v; api.render(); }, label('fleetSearch', '搜索')),
-      metaText(reports.length + ' / ' + allReports.length),
+      selectBox(filter.device, deviceOptions, (v) => { state.fleetFilter.device = v; api.render(); },
+        label('fleetAllDevices', '全部设备')),
+      selectBox(filter.code, codeOptions, (v) => { state.fleetFilter.code = v; api.render(); },
+        label('fleetAllCodes', '全部故障码')),
+      searchBox(filter.q, (v) => { state.fleetFilter.q = v; api.render(); },
+        label('fleetSearch', '搜索报告 ID / 摘要…')),
+      hasFilter ? btn(label('fleetClearFilter', '清空'), () => {
+        state.fleetFilter = { device: '', code: '', q: '' };
+        api.render();
+      }) : null,
+      metaText(reports.length + ' / ' + allReports.length, { marginLeft: 'auto', whiteSpace: 'nowrap' }),
     ),
     reports.length
       ? stack(reports.map(reportCard))
@@ -728,28 +849,54 @@ export function viewFleet(state, api) {
   ];
 
   // ---- 子页签 4：白名单 ----
-  const allowPanel = (kind, title, icon, hint, placeholder) => {
+  const allowChip = (kind, x, labelMap) => {
+    const c = x.enabled === false ? '#94a3b8' : '#22c55e';
+    const text = (labelMap.get(x.id) || x.id || '') + (x.role ? ' · ' + x.role : '');
+    return h('span', {
+      style: {
+        display: 'inline-flex', alignItems: 'center', gap: '6px',
+        fontSize: '11.5px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px',
+        color: c, border: '1px solid ' + c, background: 'color-mix(in srgb, ' + c + ' 14%, transparent)',
+      },
+    },
+    text,
+    canAct ? h('button', {
+      type: 'button',
+      title: label('remove', '移除'),
+      style: {
+        border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer',
+        padding: 0, lineHeight: 1, fontSize: '12px', opacity: 0.75,
+      },
+      onclick: () => removeAllow(kind, x.id),
+    }, '×') : null);
+  };
+
+  const allowPanel = (kind, title, icon, hint, options, placeholder) => {
     const items = (fleet.allowlists && fleet.allowlists[kind]) || [];
+    const existing = new Set(items.map((x) => x.id));
+    const avail = (options || []).filter((o) => !existing.has(o.value));
+    const labelMap = new Map((options || []).map((o) => [o.value, o.label]));
     return h('div', { class: 'glass ota-panel', style: { marginBottom: '12px' } },
       h('h3', {}, h('span', { class: 'logs-source-ico' }, h('i', { class: 'fa-solid ' + icon })), title),
       h('div', { class: 'faint', style: { marginBottom: '8px' } }, hint),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
-        items.length
-          ? items.map((x) => chip((x.id || '') + (x.role ? ' · ' + x.role : ''), x.enabled === false ? '#94a3b8' : '#22c55e'))
-          : metaText('—')),
-      h('div', { class: 'row-actions', style: { justifyContent: 'flex-start' } },
-        input(state.fleetDraft[kind], (v) => { state.fleetDraft[kind] = v; }, placeholder),
+        items.length ? items.map((x) => allowChip(kind, x, labelMap)) : metaText('—')),
+      h('div', { class: 'row-actions', style: { justifyContent: 'flex-start', alignItems: 'center' } },
+        selectBox(state.fleetDraft[kind], avail, (v) => { state.fleetDraft[kind] = v; }, placeholder, { field: true, style: { minWidth: '260px' } }),
         btn(label('fleetAdd', '加入'), () => addAllow(kind))),
     );
   };
 
   const allowTab = () => [
     allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
-      label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'), 'account'),
+      label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
+      userOptions, label('fleetPickUser', '选择用户…')),
     allowPanel('device', label('fleetDevice', '测试设备白名单'), 'fa-robot',
-      label('fleetDeviceHint', '仅这些设备可接收测试升级'), 'deviceId'),
+      label('fleetDeviceHint', '仅这些设备可接收测试升级'),
+      deviceOptions, label('fleetPickDevice', '选择设备…')),
     allowPanel('code', label('fleetCode', '自动处理故障码'), 'fa-tags',
-      label('fleetCodeHint', '故障码白名单，按原有规则生效'), 'CR_MKV_INVALID'),
+      label('fleetCodeHint', '故障码白名单，按原有规则生效'),
+      codeOptions, label('fleetPickCode', '选择故障码…')),
   ];
 
   const bodyKids = tab === 'candidate' ? candidateTab()
