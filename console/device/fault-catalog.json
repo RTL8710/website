@@ -1,7 +1,12 @@
 {
-  "catalogVersion": "1.3.2",
-  "updatedAt": "2026-12-10",
-  "notes": "Fault Catalog v1.3.2 — P0 polish: alias IDX_CLOCK_REFUSE_WRITE → IDX_REFUSE_BAD_CLOCK, unique detect regex, probes for remaining autoEligible codes. Append-only codes.",
+  "catalogVersion": "1.3.3",
+  "updatedAt": "2026-12-18",
+  "notes": "Fault Catalog v1.3.3 — detectPolicy: logRegex only counts WARN+ lines (INFO is context); detect.logRegexAnyLevel for the few failures logged at INFO. Tightened KER_WATCHDOG_RESET / IDX_DB_LOCK / CAM_HAL_START_FAIL / CAM_INIT_FAIL / SYS_RSS_GUARD against real Orin logs. Fault Catalog v1.3.2 — P0 polish: alias IDX_CLOCK_REFUSE_WRITE → IDX_REFUSE_BAD_CLOCK, unique detect regex, probes for remaining autoEligible codes. Append-only codes.",
+  "detectPolicy": {
+    "lineLevelRegex": "^[WEF]\\d{8} |^\\d{4}-\\d{2}-\\d{2} [0-9:.]+ +(WARN|ERROR|FATAL)\\b|FATAL SIGNAL|END BACKTRACE|\\b(CRITICAL|ERROR)\\b",
+    "note": "detect.logRegex only applies to lines matching lineLevelRegex (glog W/E/F, KVS WARN/ERROR/FATAL, crash markers). INFO lines are context only and never count as a fault hit. detect.logRegexAnyLevel (optional) is matched against every line regardless of level.",
+    "note_zh": "detect.logRegex 只对匹配 lineLevelRegex 的行生效（glog 的 W/E/F、KVS 的 WARN/ERROR/FATAL、崩溃标记）。INFO 行只作上下文，不算故障命中。 可选的 detect.logRegexAnyLevel 不受级别限制，对所有行匹配（用于少数用 INFO 级别打出的明确失败串）。"
+  },
   "categories": [
     {
       "id": "hardware",
@@ -650,7 +655,7 @@
         "zh": "RSS 或可用内存越过 MemoryGuard 阈值，进程优雅退出。"
       },
       "detect": {
-        "logRegex": "MemoryGuard|RSS.*limit|avail.*limit",
+        "logRegex": "MemoryGuard: release memory requested|rss=\\d+>=\\d+|avail=\\d+<=\\d+",
         "healthCounter": "rssGuard"
       },
       "evidence": [
@@ -1020,8 +1025,9 @@
         "zh": "应用层摄像头初始化失败（如 initMediaChip / no camera）。"
       },
       "detect": {
-        "logRegex": "initMediaChip fail|no camera initialized|cameraCounts",
-        "healthCounter": "cameraInitFail"
+        "logRegex": "initMediaChip fail|no camera initialized",
+        "healthCounter": "cameraInitFail",
+        "logRegexAnyLevel": "initMediaChip fail"
       },
       "evidence": [
         "cameraCounts",
@@ -1996,7 +2002,7 @@
         "zh": "预期喂狗停止后整机 uptime 归零（卡死触发复位）。"
       },
       "detect": {
-        "logRegex": "watchdog|uptime -s|board reset",
+        "logRegex": "open /dev/watchdog failed|Watchdog ioctl enable/settimeout failed|keep alive watchdog error|board reset",
         "healthCounter": "ker_watchdog_reset"
       },
       "evidence": [
@@ -2351,8 +2357,9 @@
         "zh": "平台 HAL 启动摄像头/回放路径失败。"
       },
       "detect": {
-        "logRegex": "HAL startPlayback failed|initMediaChip fail|NvidiaMedia|start.*failed",
-        "healthCounter": "cam_hal_start_fail"
+        "logRegex": "HAL startPlayback failed|initMediaChip fail|no camera started",
+        "healthCounter": "cam_hal_start_fail",
+        "logRegexAnyLevel": "initMediaChip fail"
       },
       "evidence": [
         "cameraIndex",
@@ -3579,7 +3586,7 @@
         "zh": "无法删除 lock 或其它进程占锁。"
       },
       "detect": {
-        "logRegex": "Failed to remove lock file|LOCK|LevelDB.*lock",
+        "logRegex": "Failed to remove lock file|IO error: lock|LevelDB.*lock.*(fail|error|busy|unavailable)",
         "healthCounter": "idx_db_lock"
       },
       "evidence": [
