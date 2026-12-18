@@ -6878,6 +6878,20 @@ window.__presignThumbUrl = function (raw) {
                     @keyframes viz-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
                     @media (prefers-reduced-motion: reduce){#dashboard .viz-core,#dashboard .viz-rings span{animation:none}}
                     @media (max-width: 991px){#dashboard .dash-hero-viz{display:none}}
+                    #dashboard .dash-fault-banner{--fc:#f59e0b;display:flex;align-items:center;gap:14px;padding:12px 16px;margin-bottom:14px;border-radius:14px;background:radial-gradient(110% 140% at 0% 0%,color-mix(in srgb,var(--fc) 18%,transparent),transparent 58%),linear-gradient(165deg,color-mix(in srgb,var(--bg-card) 90%,var(--fc) 10%),var(--bg-panel));border:1px solid color-mix(in srgb,var(--fc) 36%,var(--border));box-shadow:0 6px 22px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.04);backdrop-filter:blur(12px);cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s}
+                    #dashboard .dash-fault-banner.sev-crit{--fc:#ef4444}
+                    #dashboard .dash-fault-banner:hover,#dashboard .dash-fault-banner:focus-visible{transform:translateY(-2px);border-color:color-mix(in srgb,var(--fc) 68%,var(--border));box-shadow:0 10px 26px rgba(0,0,0,.22),inset 0 1px 0 rgba(255,255,255,.06);outline:none}
+                    #dashboard .dash-fault-ico{width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-size:17px;background:color-mix(in srgb,var(--fc) 18%,transparent);color:var(--fc);border:1px solid color-mix(in srgb,var(--fc) 30%,transparent);flex-shrink:0;position:relative}
+                    #dashboard .dash-fault-dot{position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:var(--fc);box-shadow:0 0 8px var(--fc)}
+                    #dashboard .dash-fault-body{flex:1;min-width:0}
+                    #dashboard .dash-fault-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+                    #dashboard .dash-fault-title{font-size:13.5px;font-weight:700;color:var(--text-primary);letter-spacing:-0.01em}
+                    #dashboard .dash-fault-cnt{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:750;background:color-mix(in srgb,var(--fc) 22%,transparent);color:var(--fc);border:1px solid color-mix(in srgb,var(--fc) 36%,transparent)}
+                    #dashboard .dash-fault-sev{font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--fc) 14%,transparent);color:var(--fc)}
+                    #dashboard .dash-fault-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+                    #dashboard .dash-fault-chip{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:600;padding:2px 8px;border-radius:6px;background:color-mix(in srgb,var(--bg-base) 72%,transparent);border:1px solid color-mix(in srgb,var(--fc) 24%,var(--border));color:var(--text-secondary)}
+                    #dashboard .dash-fault-arrow{width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--text-muted);background:color-mix(in srgb,var(--bg-base) 55%,transparent);border:1px solid var(--border);flex-shrink:0;transition:color .15s,border-color .15s}
+                    #dashboard .dash-fault-banner:hover .dash-fault-arrow{color:var(--fc);border-color:color-mix(in srgb,var(--fc) 45%,var(--border))}
                 </style>
                 <div class="page-section active" id="dashboard" x-data="deviceSettings()"
                      x-init="bootstrapDashboard()"
@@ -6886,16 +6900,30 @@ window.__presignThumbUrl = function (raw) {
                         <div class="page-body">
                             <div class="container-xl">
 
-                                <div class="alert py-2 px-3 mb-3 d-flex align-items-center gap-2" role="button" tabindex="0"
+                                <div class="dash-fault-banner" role="button" tabindex="0"
                                      x-show="deviceFaults.active && deviceFaults.active.length > 0" x-cloak
-                                     :class="(faultHighestSeverity()==='critical' || faultHighestSeverity()==='error') ? 'alert-danger' : 'alert-warning'"
-                                     @click="window.__dvOpenSysTab='faults'; dashGo('system-service')">
-                                    <i class="fa-solid fa-triangle-exclamation"></i>
-                                    <span class="fw-semibold" x-text="tIdx('sys_faults_active_title')"></span>
-                                    <span class="badge bg-dark" x-text="deviceFaults.active.length"></span>
-                                    <span class="small text-uppercase" x-text="faultHighestSeverity()"></span>
-                                    <span class="small ms-auto text-truncate" style="max-width:50%" x-text="deviceFaults.active.map(f => f.code).join(', ')"></span>
-                                    <i class="fa-solid fa-chevron-right small"></i>
+                                     :class="(faultHighestSeverity()==='critical' || faultHighestSeverity()==='error') ? 'sev-crit' : ''"
+                                     @click="window.__dvOpenSysTab='faults'; dashGo('system-service')"
+                                     @keydown.enter.prevent="window.__dvOpenSysTab='faults'; dashGo('system-service')">
+                                    <div class="dash-fault-ico">
+                                        <i class="fa-solid fa-triangle-exclamation"></i>
+                                        <span class="dash-fault-dot"></span>
+                                    </div>
+                                    <div class="dash-fault-body">
+                                        <div class="dash-fault-head">
+                                            <span class="dash-fault-title" x-text="tIdx('sys_faults_active_title')"></span>
+                                            <span class="dash-fault-cnt" x-text="deviceFaults.active.length"></span>
+                                            <span class="dash-fault-sev" x-text="faultHighestSeverity()"></span>
+                                        </div>
+                                        <div class="dash-fault-chips">
+                                            <template x-for="f in (deviceFaults.active || []).slice(0, 4)" :key="'df_'+f.code">
+                                                <span class="dash-fault-chip" x-text="f.code"></span>
+                                            </template>
+                                            <span class="dash-fault-chip" x-show="(deviceFaults.active || []).length > 4"
+                                                  x-text="'+' + ((deviceFaults.active || []).length - 4)"></span>
+                                        </div>
+                                    </div>
+                                    <div class="dash-fault-arrow"><i class="fa-solid fa-chevron-right"></i></div>
                                 </div>
 
                                 <!-- ===== Hero 设备身份条(缩略图 + 名称/型号/版本/在线 + 状态灯)===== -->

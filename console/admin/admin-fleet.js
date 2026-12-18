@@ -141,6 +141,130 @@ function input(value, oninput, placeholder) {
   });
 }
 
+const SEV_COLOR = { critical: '#ef4444', error: '#f97316', warn: '#f59e0b', warning: '#f59e0b', info: '#38bdf8' };
+
+function chip(text, color) {
+  const c = color || 'var(--accent, #38bdf8)';
+  return h('span', {
+    style: {
+      display: 'inline-block', fontSize: '11px', fontWeight: 700, padding: '2px 9px', borderRadius: '999px',
+      color: c, border: '1px solid ' + c, background: 'color-mix(in srgb, ' + c + ' 14%, transparent)',
+      marginRight: '6px', whiteSpace: 'nowrap',
+    },
+  }, text);
+}
+
+function fmtTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+}
+
+function section(title, ...kids) {
+  return h('div', { style: { marginTop: '14px' } },
+    h('div', { style: { fontWeight: 700, fontSize: '13px', marginBottom: '6px', opacity: 0.85 } }, title),
+    ...kids);
+}
+
+function reportModal(r, { close, approve }) {
+  const findings = r.findings || [];
+  const actions = r.actions || [];
+  const proposed = r.proposedCodes || [];
+  const reasons = r.confirmReasons || [];
+  const fw = Object.entries(r.firmwareVersions || {}).map(([v, n]) => v + ' ×' + n).join(', ');
+  const decided = r.status === 'APPROVED' || r.status === 'REJECTED';
+  const mono = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px' };
+
+  const findingCard = (f) => h('div', {
+    class: 'glass',
+    style: { padding: '10px 12px', marginBottom: '8px', borderLeft: '3px solid ' + (SEV_COLOR[f.severity] || '#94a3b8') },
+  },
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+      chip(f.severity || 'info', SEV_COLOR[f.severity]),
+      h('b', { style: mono }, f.code || '—'),
+      h('span', { class: 'faint', style: { marginLeft: 'auto', fontSize: '12px' } },
+        '×' + (f.count || 1) + ' · ' + fmtTime(f.firstSeen) + ' → ' + fmtTime(f.lastSeen)),
+    ),
+    f.deviceId ? h('div', { class: 'faint', style: Object.assign({ marginTop: '4px' }, mono) },
+      f.deviceId + (f.firmwareVersion ? ' · ' + f.firmwareVersion : '')) : null,
+    f.excerpt ? h('pre', {
+      style: Object.assign({
+        margin: '6px 0 0', padding: '8px', borderRadius: '8px', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+        background: 'rgba(0,0,0,.25)',
+      }, mono),
+    }, f.excerpt) : null,
+  );
+
+  return h('div', { class: 'modal-mask', onclick: (ev) => { if (ev.target === ev.currentTarget) close(); } },
+    h('div', { class: 'glass modal wide', style: { maxHeight: '86vh', overflow: 'auto', textAlign: 'left' } },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        h('h3', { style: { margin: 0 } }, label('fleetReportDetail', '诊断报告')),
+        h('span', { class: 'faint', style: mono }, r.reportId || ''),
+        h('button', {
+          class: 'gbtn icon btn-sm', style: { marginLeft: 'auto' }, title: label('close', '关闭'), onclick: close,
+        }, '✕'),
+      ),
+      h('div', { style: { marginTop: '10px' } },
+        chip(r.status || '—', decided ? (r.status === 'APPROVED' ? '#22c55e' : '#ef4444') : '#38bdf8'),
+        chip(r.actionLevel || r.actionType || 'observe', '#a78bfa'),
+        r.brainSession ? chip('brain: ' + r.brainSession, '#94a3b8') : null,
+      ),
+      h('div', { class: 'faint', style: { marginTop: '8px', fontSize: '12px' } },
+        label('fleetRange', '日志时段'), ': ', fmtTime(r.range && r.range.from), ' → ', fmtTime(r.range && r.range.to),
+        ' · ', label('fleetUpdated', '更新'), ': ', fmtTime(r.updatedAt),
+      ),
+      h('div', { class: 'faint', style: Object.assign({ marginTop: '4px' }, mono) },
+        label('fleetDevices', '设备'), ': ', (r.devices || []).join(', ') || '—',
+        fw ? ' · ' + label('fleetFirmware', '固件') + ': ' + fw : '',
+      ),
+      decided ? h('div', { class: 'faint', style: { marginTop: '4px', fontSize: '12px' } },
+        label('fleetDecidedBy', '审批'), ': ', r.approvedBy || '—', ' · ', fmtTime(r.approvedAt)) : null,
+
+      r.summary ? section(label('fleetSummary', '结论摘要'),
+        h('div', { style: { lineHeight: 1.6, fontSize: '13.5px' } }, r.summary)) : null,
+
+      reasons.length ? section(label('fleetConfirmReasons', '需要人工确认的原因'),
+        h('ul', { style: { margin: 0, paddingLeft: '18px', lineHeight: 1.6 } },
+          ...reasons.map((x) => h('li', {}, typeof x === 'string' ? x : JSON.stringify(x))))) : null,
+
+      section(label('fleetFindings', '问题发现') + ' (' + findings.length + ')',
+        findings.length ? h('div', {}, ...findings.map(findingCard))
+          : h('div', { class: 'faint' }, label('fleetNoFindings', '无命中故障码'))),
+
+      actions.length ? section(label('fleetActions', '处理建议'),
+        h('ol', { style: { margin: 0, paddingLeft: '18px', lineHeight: 1.65, fontSize: '13px' } },
+          ...actions.map((x) => h('li', { style: { marginBottom: '4px' } }, typeof x === 'string' ? x : JSON.stringify(x))))) : null,
+
+      proposed.length ? section(label('fleetProposed', '待确认故障码') + ' (' + proposed.length + ')',
+        h('div', {}, ...proposed.map((p) => h('div', { class: 'glass', style: { padding: '8px 12px', marginBottom: '6px' } },
+          h('b', { style: mono }, (p && p.code) || String(p)),
+          p && p.title ? h('span', { class: 'faint' }, ' · ' + p.title) : null,
+          p && p.logRegex ? h('div', { class: 'faint', style: Object.assign({ marginTop: '4px' }, mono) }, p.logRegex) : null)))) : null,
+
+      h('details', { style: { marginTop: '14px' } },
+        h('summary', { style: { cursor: 'pointer', fontSize: '12px', opacity: 0.75 } }, label('fleetRawJson', '原始 JSON')),
+        h('pre', {
+          style: Object.assign({
+            marginTop: '6px', padding: '10px', borderRadius: '8px', maxHeight: '260px', overflow: 'auto',
+            whiteSpace: 'pre-wrap', wordBreak: 'break-all', background: 'rgba(0,0,0,.25)',
+          }, mono),
+        }, JSON.stringify(r, null, 2)),
+      ),
+
+      h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '16px' } },
+        h('button', {
+          class: 'gbtn btn-sm', type: 'button',
+          onclick: () => navigator.clipboard && navigator.clipboard.writeText(JSON.stringify(r, null, 2)),
+        }, label('copy', '复制')),
+        h('button', { class: 'gbtn btn-sm danger', type: 'button', onclick: () => approve('reject') },
+          label('fleetReject', '驳回')),
+        h('button', { class: 'gbtn btn-sm primary', type: 'button', onclick: () => approve('approve') },
+          label('fleetApprove', '批准')),
+      ),
+    ),
+  );
+}
+
 export function viewFleet(state, api) {
   const fleet = state.fleet || emptyFleet();
   const actor = actorOf(state);
@@ -327,7 +451,16 @@ export function viewFleet(state, api) {
 
   const row = (cells) => h('tr', {}, ...cells.map((c) => h('td', {}, c)));
 
+  const openReport = (r) => { state.fleetReportView = r.reportId; api.render(); };
+  const viewing = state.fleetReportView
+    ? (fleet.reports || []).find((r) => r.reportId === state.fleetReportView)
+    : null;
+
   return h('div', { class: 'fleet-page' },
+    viewing ? reportModal(viewing, {
+      close: () => { state.fleetReportView = null; api.render(); },
+      approve: (d) => approve(viewing, d),
+    }) : null,
     h('div', { class: 'glass', style: { padding: '16px', marginBottom: '12px' } },
       h('div', { style: { fontWeight: 800, marginBottom: '8px' } }, label('tabFleet', '自升级')),
       h('div', { class: 'faint', style: { marginBottom: '8px' } },
@@ -378,10 +511,12 @@ export function viewFleet(state, api) {
         h('thead', {}, h('tr', {},
           h('th', {}, 'report'), h('th', {}, 'status'), h('th', {}, 'action'), h('th', {}, ''))),
         h('tbody', {}, ...reports.map((r) => row([
-          r.reportId || '',
+          h('a', { href: '#', onclick: (e) => { e.preventDefault(); openReport(r); } }, r.reportId || ''),
           r.status || '',
           r.actionLevel || r.actionType || '',
           h('span', {},
+            btn(label('fleetView', '查看'), () => openReport(r)),
+            ' ',
             btn(label('fleetApprove', '批准'), () => approve(r, 'approve')),
             ' ',
             btn(label('fleetReject', '驳回'), () => approve(r, 'reject')),
