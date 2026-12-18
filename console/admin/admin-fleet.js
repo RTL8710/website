@@ -923,6 +923,109 @@ export function viewFleet(state, api) {
     );
   };
 
+  const advTab = state.fleetAdvTab || 'settings';
+  const setAdvTab = (t) => { state.fleetAdvTab = t; api.render(); };
+  const advTabs = [
+    ['settings', label('fleetAdvSettings', '设置与白名单')],
+    ['reports', label('fleetAllReports', '全部报告') + ' (' + reports.length + ')'],
+    ['packages', label('fleetAdvPackages', '修复包与升级') + ' (' + (candidates.length + campaigns.length) + ')'],
+    ['history', label('fleetAdvHistory', '任务与流水') + ' (' + jobs.length + ')'],
+  ];
+  const advTabBar = h('div', {
+    class: 'seg',
+    role: 'tablist',
+    style: { marginTop: '12px', marginBottom: '12px', flexWrap: 'wrap' },
+  }, ...advTabs.map(([id, text]) => h('button', {
+    type: 'button',
+    role: 'tab',
+    class: 'seg-btn' + (advTab === id ? ' is-active' : ''),
+    'aria-selected': advTab === id ? 'true' : 'false',
+    onclick: () => setAdvTab(id),
+  }, text)));
+
+  let advBody = [];
+  if (advTab === 'settings') {
+    advBody = [
+      groupTitle(label('fleetModeTitle', '运行模式与操作'), null),
+      h('div', { class: 'logs-dock', style: { padding: '0 0 6px' } },
+        modeSeg,
+        btn(label('fleetAskAnalysis', '请求分析'), () => requestAnalysis().catch((e) => api.toast((e && e.message) || String(e), 'err'))),
+        selectBox(state.fleetShipDevice, deviceOptions, (v) => { state.fleetShipDevice = v; },
+          label('fleetPickDevice', '选择设备…'), { field: false, style: { maxWidth: '260px' } }),
+        btn(label('fleetAskShip', '点名上报'), () => requestShip(state.fleetShipDevice).catch((e) => api.toast((e && e.message) || String(e), 'err'))),
+      ),
+      groupTitle(label('fleetAllowTitle', '白名单'), null),
+      allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
+        label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
+        userOptions, label('fleetPickUser', '选择用户…')),
+      allowPanel('device', label('fleetDeviceWl', '测试设备白名单'), 'fa-robot',
+        label('fleetDeviceHint', '仅这些设备可接收测试升级'),
+        deviceOptions, label('fleetPickDevice', '选择设备…')),
+      allowPanel('code', label('fleetCode', '自动处理故障码'), 'fa-tags',
+        label('fleetCodeHint', '故障码白名单，按原有规则生效'),
+        codeOptions, label('fleetPickCode', '选择故障码…')),
+    ];
+  } else if (advTab === 'reports') {
+    advBody = [
+      advFilter,
+      reports.length
+        ? stack(reports.map(reportRow))
+        : metaText(label('fleetNone', '暂无记录')),
+    ];
+  } else if (advTab === 'packages') {
+    advBody = [
+      groupTitle(label('fleetCandidates', '修复包（候选）'), candidates.length),
+      candidates.length
+        ? stack(candidates.slice().reverse().map((c) => itemCard({
+          icon: 'fa-box-archive',
+          code: c.packageVersion || '—',
+          metas: [
+            chip(c.latestPackage ? 'latest' : 'candidate', c.latestPackage ? '#22c55e' : '#f59e0b'),
+            c.reportId ? metaText('report ' + c.reportId) : null,
+            metaText(fmtTime(c.builtAt)),
+            metaText(c.objectKey || '', MONO),
+          ],
+        })))
+        : metaText(label('fleetNone', '暂无记录')),
+      ...block(label('fleetCampaigns', '测试升级'), campaigns, 20, (c) => itemCard({
+        icon: 'fa-rocket',
+        code: c.campaignId || '—',
+        metas: [
+          chip(c.state || '—', CAMPAIGN_COLOR[c.state] || '#94a3b8'),
+          metaText(c.deviceId || '—'),
+          metaText(c.packageVersion || ''),
+          metaText(fmtTime(c.createdAt)),
+        ],
+      })),
+      ...block(label('fleetVerdict', '判定'), fleet.verdicts || [], 20, (v) => itemCard({
+        icon: 'fa-gavel',
+        code: v.campaignId || '—',
+        metas: [chip(v.decision || '—', '#38bdf8'), metaText(v.summary || '')],
+      })),
+    ];
+  } else {
+    advBody = [
+      groupTitle(label('fleetProposed', '待确认故障码'), overlay.length),
+      overlay.length
+        ? stack(overlay.map((c) => itemCard({ icon: 'fa-tags', code: c.code || '—', metas: [chip(c.status || 'proposed', '#f59e0b')] })))
+        : metaText(label('fleetNone', '暂无记录')),
+      ...block(label('fleetJobs', '分析任务'), jobs, 30, (j) => itemCard({
+        icon: 'fa-list-check',
+        code: j.jobId || '—',
+        metas: [
+          metaText(j.deviceId || '—'),
+          chip(j.state || '—', JOB_COLOR[j.state] || '#94a3b8'),
+          j.analysisRequested ? chip('analysis requested', '#38bdf8') : null,
+        ],
+      })),
+      ...block(label('fleetAudit', '审计流水'), fleet.audit || [], 30, (a) => itemCard({
+        icon: 'fa-clock-rotate-left',
+        code: (a.action || '') + ' · ' + (a.target || ''),
+        metas: [metaText(a.actor || ''), metaText(a.detail || ''), metaText(fmtTime(a.at))],
+      })),
+    ];
+  }
+
   const advanced = h('details', {
     class: 'glass',
     style: { padding: '12px 16px', marginTop: '16px' },
@@ -931,75 +1034,8 @@ export function viewFleet(state, api) {
   },
   h('summary', { style: { cursor: 'pointer', fontWeight: 700, fontSize: '14px' } },
     label('fleetAdvanced', '高级设置与历史记录（一般不用管）')),
-  groupTitle(label('fleetModeTitle', '运行模式与操作'), null),
-  h('div', { class: 'logs-dock', style: { padding: '0 0 6px' } },
-    modeSeg,
-    btn(label('fleetAskAnalysis', '请求分析'), () => requestAnalysis().catch((e) => api.toast((e && e.message) || String(e), 'err'))),
-    selectBox(state.fleetShipDevice, deviceOptions, (v) => { state.fleetShipDevice = v; },
-      label('fleetPickDevice', '选择设备…'), { field: false, style: { maxWidth: '260px' } }),
-    btn(label('fleetAskShip', '点名上报'), () => requestShip(state.fleetShipDevice).catch((e) => api.toast((e && e.message) || String(e), 'err'))),
-  ),
-  groupTitle(label('fleetAllowTitle', '白名单'), null),
-  allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
-    label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
-    userOptions, label('fleetPickUser', '选择用户…')),
-  allowPanel('device', label('fleetDeviceWl', '测试设备白名单'), 'fa-robot',
-    label('fleetDeviceHint', '仅这些设备可接收测试升级'),
-    deviceOptions, label('fleetPickDevice', '选择设备…')),
-  allowPanel('code', label('fleetCode', '自动处理故障码'), 'fa-tags',
-    label('fleetCodeHint', '故障码白名单，按原有规则生效'),
-    codeOptions, label('fleetPickCode', '选择故障码…')),
-  groupTitle(label('fleetAllReports', '全部报告'), reports.length),
-  advFilter,
-  reports.length
-    ? stack(reports.map(reportRow))
-    : metaText(label('fleetNone', '暂无记录')),
-  groupTitle(label('fleetCandidates', '修复包（候选）'), candidates.length),
-  candidates.length
-    ? stack(candidates.slice().reverse().map((c) => itemCard({
-      icon: 'fa-box-archive',
-      code: c.packageVersion || '—',
-      metas: [
-        chip(c.latestPackage ? 'latest' : 'candidate', c.latestPackage ? '#22c55e' : '#f59e0b'),
-        c.reportId ? metaText('report ' + c.reportId) : null,
-        metaText(fmtTime(c.builtAt)),
-        metaText(c.objectKey || '', MONO),
-      ],
-    })))
-    : metaText(label('fleetNone', '暂无记录')),
-  groupTitle(label('fleetProposed', '待确认故障码'), overlay.length),
-  overlay.length
-    ? stack(overlay.map((c) => itemCard({ icon: 'fa-tags', code: c.code || '—', metas: [chip(c.status || 'proposed', '#f59e0b')] })))
-    : metaText(label('fleetNone', '暂无记录')),
-  ...block(label('fleetJobs', '分析任务'), jobs, 30, (j) => itemCard({
-    icon: 'fa-list-check',
-    code: j.jobId || '—',
-    metas: [
-      metaText(j.deviceId || '—'),
-      chip(j.state || '—', JOB_COLOR[j.state] || '#94a3b8'),
-      j.analysisRequested ? chip('analysis requested', '#38bdf8') : null,
-    ],
-  })),
-  ...block(label('fleetCampaigns', '测试升级'), campaigns, 20, (c) => itemCard({
-    icon: 'fa-rocket',
-    code: c.campaignId || '—',
-    metas: [
-      chip(c.state || '—', CAMPAIGN_COLOR[c.state] || '#94a3b8'),
-      metaText(c.deviceId || '—'),
-      metaText(c.packageVersion || ''),
-      metaText(fmtTime(c.createdAt)),
-    ],
-  })),
-  ...block(label('fleetVerdict', '判定'), fleet.verdicts || [], 20, (v) => itemCard({
-    icon: 'fa-gavel',
-    code: v.campaignId || '—',
-    metas: [chip(v.decision || '—', '#38bdf8'), metaText(v.summary || '')],
-  })),
-  ...block(label('fleetAudit', '审计流水'), fleet.audit || [], 30, (a) => itemCard({
-    icon: 'fa-clock-rotate-left',
-    code: (a.action || '') + ' · ' + (a.target || ''),
-    metas: [metaText(a.actor || ''), metaText(a.detail || ''), metaText(fmtTime(a.at))],
-  })),
+  advTabBar,
+  ...advBody,
   );
 
   return h('div', { class: 'logs-page fleet-page' },
