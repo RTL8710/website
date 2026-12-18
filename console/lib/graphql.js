@@ -836,3 +836,65 @@ export async function activateDeviceLicense(deviceUid, code) {
   const data = await gql(M_ACTIVATE_DEVICE, { deviceUid, code });
   return data.activateDevice;
 }
+
+// ── 运维白名单（AppPageConfig: ops_log_ship_allowlist） ─────────────────────
+const Q_LIST_OPS_ALLOWLIST = /* GraphQL */ `
+  query ListOpsAllowlist($filter: ModelAppPageConfigFilterInput, $limit: Int, $nextToken: String) {
+    listAppPageConfigs(filter: $filter, limit: $limit, nextToken: $nextToken) {
+      items { id pageKey pageType placement contentMode openMode enabled payload updatedAt }
+      nextToken
+    }
+  }`;
+
+const M_CREATE_APP_PAGE_CONFIG = /* GraphQL */ `
+  mutation CreateAppPageConfig($input: CreateAppPageConfigInput!) {
+    createAppPageConfig(input: $input) {
+      id pageKey pageType placement contentMode openMode enabled payload updatedAt
+    }
+  }`;
+
+const M_UPDATE_APP_PAGE_CONFIG = /* GraphQL */ `
+  mutation UpdateAppPageConfig($input: UpdateAppPageConfigInput!) {
+    updateAppPageConfig(input: $input) {
+      id pageKey pageType placement contentMode openMode enabled payload updatedAt
+    }
+  }`;
+
+export async function getOpsLogShipAllowlist() {
+  const items = await pageAll(
+    Q_LIST_OPS_ALLOWLIST,
+    { filter: { pageKey: { eq: 'ops_log_ship_allowlist' } } },
+    (d) => d.listAppPageConfigs,
+  );
+  const row = (items || []).find((x) => x && x.pageKey === 'ops_log_ship_allowlist') || null;
+  let people = [];
+  if (row && row.payload) {
+    try {
+      const p = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload;
+      if (p && Array.isArray(p.person)) people = p.person;
+    } catch (_) {}
+  }
+  return { row, people };
+}
+
+export async function saveOpsLogShipAllowlist(row, people) {
+  const payload = JSON.stringify({ person: people });
+  if (row && row.id) {
+    const data = await gql(M_UPDATE_APP_PAGE_CONFIG, {
+      input: { id: row.id, enabled: true, payload },
+    });
+    return { row: data.updateAppPageConfig, people };
+  }
+  const data = await gql(M_CREATE_APP_PAGE_CONFIG, {
+    input: {
+      pageKey: 'ops_log_ship_allowlist',
+      pageType: 'config',
+      placement: 'ops_allowlist',
+      contentMode: 'json',
+      openMode: 'none',
+      enabled: true,
+      payload,
+    },
+  });
+  return { row: data.createAppPageConfig, people };
+}

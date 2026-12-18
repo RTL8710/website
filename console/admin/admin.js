@@ -16,6 +16,7 @@ import {
   isAwsCostRateLimitedError, AWS_COST_S3_CACHE_KEY,
   listAllLicenseBatches, createLicenseBatch, updateLicenseBatch,
   listDeviceLicensesByBatch, activateDeviceLicense,
+  getOpsLogShipAllowlist, saveOpsLogShipAllowlist,
 } from '../lib/graphql.js?v=20261209b';
 import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object } from '../lib/sigv4.js';
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
@@ -978,7 +979,13 @@ async function refreshAll() {
 }
 
 async function ensure(kind, opts) {
-  if (kind === 'users' && !state.users) state.users = await listAllUsers();
+  if (kind === 'users') {
+    if (!state.users) state.users = await listAllUsers();
+    if (!state.logShipAllowlist) {
+      try { state.logShipAllowlist = await getOpsLogShipAllowlist(); }
+      catch (_) { state.logShipAllowlist = { row: null, people: [] }; }
+    }
+  }
   if (kind === 'devices') {
     if (!state.devices) {
       try {
@@ -1266,6 +1273,46 @@ function studioStream(groups, renderItem) {
     )));
 }
 
+function _normPhoneId(v) {
+  const s = String(v || '').trim().toLowerCase();
+  const d = s.replace(/[^0-9]/g, '');
+  if (d.startsWith('86') && d.length === 13) return d.slice(2);
+  return s;
+}
+
+function _isUserInLogShipAllowlist(u) {
+  const people = (state.logShipAllowlist && state.logShipAllowlist.people) || [];
+  const cands = [u.phoneNumber, u.email, u.awsUserID, u.awsUserName]
+    .map(_normPhoneId)
+    .filter(Boolean);
+  return people.some((p) => p && p.enabled !== false && cands.includes(_normPhoneId(p.id)));
+}
+
+async function toggleUserLogShipAllowlist(u) {
+  const cur = state.logShipAllowlist || { row: null, people: [] };
+  const people = (cur.people || []).slice();
+  const cands = [u.phoneNumber, u.email, u.awsUserID, u.awsUserName]
+    .map(_normPhoneId)
+    .filter(Boolean);
+  const exists = people.some((p) => p && p.enabled !== false && cands.includes(_normPhoneId(p.id)));
+  let next;
+  if (exists) {
+    next = people.filter((p) => !p || !cands.includes(_normPhoneId(p.id)));
+  } else {
+    const id = String(u.phoneNumber || u.email || u.awsUserID || u.awsUserName || '').trim();
+    if (!id) return;
+    next = people.filter((p) => p && _normPhoneId(p.id) !== _normPhoneId(id));
+    next.push({ id, enabled: true, note: u.awsUserName || u.email || '' });
+  }
+  try {
+    state.logShipAllowlist = await saveOpsLogShipAllowlist(cur.row, next);
+    render();
+  } catch (e) {
+    state._err = 'LogShip 白名单保存失败: ' + (e.message || e);
+    render();
+  }
+}
+
 function viewUsers() {
   let rows = (state.users || []).filter((u) => u && matchQ([u.awsUserName, u.email, u.phoneNumber, u.id, u.awsUserID, u.region]));
   rows = rows.slice().sort((a, b) => {
@@ -1309,6 +1356,9 @@ function viewUsers() {
                 copyChip('', u.email, false),
                 copyChip('', u.phoneNumber, false),
                 u.region ? h('span', { class: 'logs-chip' }, u.region) : null,
+                _isUserInLogShipAllowlist(u)
+                  ? h('span', { class: 'logs-chip ok' }, 'LogShip 白名单')
+                  : null,
                 copyChip('ID', u.id, true),
                 copyChip('Cognito', u.awsUserID, true),
               ),
@@ -1316,6 +1366,12 @@ function viewUsers() {
             h('div', { class: 'logs-card-side' },
               cardWhen(u.updatedAt || u.createdAt),
               h('div', { class: 'row-actions', onclick: (e) => e.stopPropagation() },
+                h('button', {
+                  class: 'gbtn icon btn-sm' + (_isUserInLogShipAllowlist(u) ? ' primary' : ''),
+                  title: _isUserInLogShipAllowlist(u) ? '移出日志上传白名单' : '加入日志上传白名单',
+                  'aria-label': 'LogShip',
+                  onclick: () => toggleUserLogShipAllowlist(u),
+                }, fa('fa-cloud-arrow-up')),
                 h('button', { class: 'gbtn icon btn-sm', title: t('edit'), 'aria-label': t('edit'), onclick: () => openEditUser(u) }, fa('fa-pen')),
                 h('button', { class: 'gbtn icon btn-sm danger', title: t('delete'), 'aria-label': t('delete'), onclick: () => askDeleteUser(u) }, fa('fa-trash')),
               ),
@@ -1348,7 +1404,7 @@ function viewUsers() {
     h('div', { class: 'glass logs-dock' },
       studioSearch(t('searchUsers')),
       h('button', { class: 'gbtn btn-sm', onclick: async () => {
-        state.users = null; state._err = '';
+        state.users = null; state.logShipAllowlist = null; state._err = '';
         await loadTab('users');
       } }, fa('fa-rotate'), ' ' + t('refresh')),
     ),
