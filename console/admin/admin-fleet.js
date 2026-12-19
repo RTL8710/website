@@ -836,8 +836,7 @@ export function viewFleet(state, api) {
     );
   };
 
-  const modal = !state.fleetModal ? null
-    : (state.fleetModal.type === 'upload' ? uploadModal() : dispatchModal());
+  const modalFor = { upload: () => uploadModal(), dispatch: () => dispatchModal(), reject: () => rejectModal() };
 
   // ---- 页头 ----
   const brainText = fleet.brainPresent
@@ -890,8 +889,51 @@ export function viewFleet(state, api) {
   };
   const rejectReports = (list, what) => {
     if (!list.length) return;
-    if (!window.confirm(label('fleetRejectConfirm', '确定驳回') + ' ' + what + '（' + list.length + ' ' + label('fleetReportsUnit', '份报告') + '）？')) return;
-    decideMany(list.map((r) => ({ r, decision: 'reject', note: 'bulk-reject' })), label('fleetRejected', '已驳回'));
+    if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能驳回'), 'err'); return; }
+    state.fleetModal = { type: 'reject', what, ids: list.map((r) => r.reportId) };
+    state.fleetRejectBusy = false;
+    api.render();
+  };
+  const confirmReject = async () => {
+    const m = state.fleetModal;
+    if (!m || state.fleetRejectBusy) return;
+    const ids = new Set(m.ids || []);
+    const list = allReports.filter((r) => ids.has(r.reportId) && r.status !== 'APPROVED' && r.status !== 'REJECTED');
+    state.fleetRejectBusy = true;
+    api.render();
+    state.fleetModal = null;
+    await decideMany(list.map((r) => ({ r, decision: 'reject', note: 'bulk-reject' })), label('fleetRejected', '已驳回'));
+    state.fleetRejectBusy = false;
+  };
+  const rejectModal = () => {
+    const m = state.fleetModal;
+    const ids = new Set(m.ids || []);
+    const list = allReports.filter((r) => ids.has(r.reportId));
+    const byCode = new Map();
+    for (const r of list) {
+      const pf = primaryFinding(r, true) || primaryFinding(r, false);
+      const code = (pf && pf.code) || '—';
+      byCode.set(code, (byCode.get(code) || 0) + 1);
+    }
+    const busy = !!state.fleetRejectBusy;
+    return modalShell(
+      label('fleetRejectTitle', '确认驳回'),
+      [
+        h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
+          label('fleetRejectLead', '将驳回 ') + (m.what || '') + '，' + label('fleetRejectCount', '共 ') + list.length
+          + ' ' + label('fleetReportsUnit', '份报告') + '。'),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
+          ...[...byCode.entries()].map(([code, n]) => chip(code + ' × ' + n, '#f97316'))),
+        h('div', { class: 'faint', style: { lineHeight: 1.6 } },
+          label('fleetRejectNote', '驳回后不再出现在待处理，不会生成修复任务；仍可在「高级设置 → 全部报告」中查看。')),
+      ],
+      [
+        btn(label('cancel', '取消'), closeModal),
+        btn(busy ? label('fleetRejecting', '驳回中…') : label('fleetRejectOk', '确认驳回') + ' (' + list.length + ')', confirmReject,
+          { class: 'gbtn btn-sm danger', disabled: busy }),
+      ],
+      closeModal,
+    );
   };
 
   state.fleetGroupOpen = state.fleetGroupOpen || {};
@@ -1138,6 +1180,8 @@ export function viewFleet(state, api) {
   advTabBar,
   ...advBody,
   );
+
+  const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
   return h('div', { class: 'logs-page fleet-page' },
     viewing ? reportModal(viewing, {
