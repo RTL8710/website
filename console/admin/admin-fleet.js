@@ -1,9 +1,5 @@
-// 管理后台「自升级」页：待处理卡片 + 高级设置。
-// 由 admin.js 调用。状态文件：public/diagnostics/fleet-state/index.json
-// 候选包：public/diagnostics/fleet-candidates/{version}/ ，不登记 DeviceUpgrade 最新包。
-// 每件问题一张卡：一句话说明当前状态，只有一个主按钮。版本号和设备自动带到下一步。
-// 用户指令：开干
-
+// Fleet index, permissions and actions. The workspace renders one section at a time.
+import { workspace } from './fleet-workspace.js?v=20261221i';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -14,7 +10,7 @@ import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221f';
+import { diagnostics } from './admin-diagnostics.js?v=20261221i';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -221,18 +217,6 @@ function btn(text, onclick, extra) {
   return h('button', Object.assign({ class: 'gbtn btn-sm', type: 'button', onclick }, extra || {}), text);
 }
 
-// 筛选搜索框：onchange 触发重绘（回车或失焦），避免逐字重绘丢失焦点。
-function searchBox(value, onchange, placeholder) {
-  return h('div', { class: 'logs-search' },
-    h('i', { class: 'fa-solid fa-magnifying-glass' }),
-    h('input', {
-      type: 'search',
-      value: value || '',
-      placeholder: placeholder || '',
-      onchange: (e) => onchange(e.target.value),
-    }));
-}
-
 function selectBox(value, options, onchange, placeholder, opts) {
   const sel = h('select', {
     value: value || '',
@@ -292,14 +276,11 @@ function buildCodeOptions(state, fleet) {
   const add = (code, title) => {
     const k = String(code || '').trim();
     if (!k) return;
-    if (!map.has(k) || (title && map.get(k) === k)) {
-      map.set(k, title ? `${k} · ${title}` : k);
-    }
+    if (!map.get(k)) map.set(k, String(title || ''));
   };
   for (const f of state.fleetFaultCatalog || []) {
     if (!f || !f.code) continue;
-    const zh = (f.title_i18n && f.title_i18n.zh) || f.title || '';
-    add(f.code, zh);
+    add(f.code, f.title_i18n?.[getLang().startsWith('zh')?'zh':'en'] || f.title || '');
   }
   for (const c of (fleet && fleet.catalogOverlay) || []) {
     if (c && c.code) add(c.code, c.title || '');
@@ -314,7 +295,7 @@ function buildCodeOptions(state, fleet) {
   }
   return [...map.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([value, text]) => ({ value, label: text }));
+    .map(([value, title]) => ({ value, title, label: title ? value+' · '+title : value }));
 }
 
 const SEV_COLOR = { critical: '#ef4444', error: '#f97316', warn: '#f59e0b', warning: '#f59e0b', info: '#38bdf8' };
@@ -330,9 +311,6 @@ function primaryFinding(r, onlyMajor) {
   list.sort((a, b) => ((SEV_RANK[sevOf(a)] ?? 9) - (SEV_RANK[sevOf(b)] ?? 9)) || ((b.count || 0) - (a.count || 0)));
   return list[0] || null;
 }
-const STATUS_COLOR = { APPROVED: '#22c55e', REJECTED: '#ef4444' };
-const CAMPAIGN_COLOR = { OTA_TEST: '#f59e0b', OBSERVE_POST: '#a78bfa', SUMMARY:'#22c55e', ROLLBACK_OR_HOLD:'#ef4444' };
-const JOB_COLOR = { WAITING_BRAIN: '#f59e0b', APPROVED: '#22c55e', OBSERVE: '#a78bfa' };
 const MONO = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px' };
 
 function chip(text, color) {
@@ -360,38 +338,6 @@ function section(title, ...kids) {
   return h('div', { style: { marginTop: '14px' } },
     h('div', { style: { fontWeight: 700, fontSize: '13px', marginBottom: '6px', opacity: 0.85 } }, title),
     ...kids);
-}
-
-function stack(kids) {
-  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, ...kids);
-}
-
-function groupTitle(text, n) {
-  return h('div', { style: { fontWeight: 800, fontSize: '13px', margin: '14px 2px 6px' } },
-    text + (n == null ? '' : ' · ' + n));
-}
-
-function emptyCard(icon, title, hint) {
-  return h('div', { class: 'glass logs-empty' },
-    h('i', { class: 'fa-solid ' + icon }), h('h2', {}, title), hint ? h('p', {}, hint) : null);
-}
-
-// 与 logs-card 同款的列表卡。onOpen 存在时，标题可点击打开详情。
-function itemCard({ icon, code, metas, side, on, onOpen, hint }) {
-  const codeProps = { class: 'logs-card-code', style: { cursor: onOpen ? 'pointer' : 'default' } };
-  if (onOpen) codeProps.onclick = onOpen;
-  return h('div', {
-    class: 'glass logs-card static' + (on ? ' on' : ''),
-    style: { gridTemplateColumns: 'auto minmax(0,1fr) auto' },
-  },
-    h('div', { class: 'logs-card-mark' }, h('i', { class: 'fa-solid ' + icon })),
-    h('div', { class: 'logs-card-body' },
-      h('div', codeProps, code || '—'),
-      h('div', { class: 'logs-card-meta' }, ...(metas || []).filter(Boolean)),
-      hint ? h('div', { style: { marginTop: '8px', fontSize: '13px', lineHeight: 1.5 } }, hint) : null,
-    ),
-    h('div', { class: 'logs-card-side' }, ...(side || []).filter(Boolean)),
-  );
 }
 
 function reportModal(r, { close, approve }) {
@@ -422,8 +368,8 @@ function reportModal(r, { close, approve }) {
     }, f.excerpt) : null,
   );
 
-  return h('div', { class: 'modal-mask', onclick: (ev) => { if (ev.target === ev.currentTarget) close(); } },
-    h('div', { class: 'glass modal wide', style: { maxHeight: '86vh', overflow: 'auto', textAlign: 'left' } },
+  return h('div', { class: 'modal-mask fw-drawer', onclick: (ev) => { if (ev.target === ev.currentTarget) close(); } },
+    h('div', { class:'glass modal',role:'dialog','aria-modal':'true','aria-label':label('fleetReportDetail','诊断报告') },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
         h('h3', { style: { margin: 0 } }, label('fleetReportDetail', '诊断报告')),
         h('span', { class: 'faint', style: MONO }, r.reportId || ''),
@@ -478,7 +424,7 @@ function reportModal(r, { close, approve }) {
         }, JSON.stringify(r, null, 2)),
       ),
 
-      decided ? null : h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '16px' } },
+      decided || !approve ? null : h('div', { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '16px' } },
         h('button', { class: 'gbtn btn-sm danger', type: 'button', onclick: () => approve('reject') },
           label('fleetReject', '驳回')),
         h('button', { class: 'gbtn btn-sm primary', type: 'button', onclick: () => approve('approve') },
@@ -503,7 +449,7 @@ function modalShell(title, body, footer, close, locked = false) {
   );
 }
 
-// 一份报告所处的阶段：决定卡片上的一句话和唯一的主按钮。
+// 任务和历史记录共用同一阶段，只有新候选包可以下发。
 function stageOf(fleet, r) {
   const candidates = fleet.candidates || [];
   const campaigns = fleet.campaigns || [];
@@ -515,23 +461,19 @@ function stageOf(fleet, r) {
   const verdict = lastC ? verdicts.find((v) => v.campaignId === lastC.campaignId) : null;
   const newCand = !!cand && (!lastC || String(cand.builtAt || '') > String(lastC.createdAt || ''));
 
-  if (r.status === 'REJECTED') return { key: 'rejected', label: '已驳回', tone: '#ef4444', icon: 'fa-circle-xmark', hint: '这份报告已驳回，无需处理。' };
-  if (r.status !== 'APPROVED' && !majorFindings(r).length) return { key: 'observe', label: '仅观察', tone: '#94a3b8', icon: 'fa-eye', hint: '只有警告或没有故障，不需要处理。' };
-  if (r.status !== 'APPROVED') return { key: 'review', label: '待你审批', tone: '#38bdf8', icon: 'fa-file-lines', hint: '确认问题真实存在就批准；误报或暂不处理就驳回。' };
-  if (running?.verificationVersion === 1) return {key:'testing',label:'等待验证',tone:'#f59e0b',
-    icon:'fa-rocket',hint:'等待测试机回执，收到后自动判定。若离开页面，重新打开即可补查。'};
-  if (running) return { key: 'testing', label: '测试中', tone: '#f59e0b', icon: 'fa-rocket', hint: `测试机 ${running.deviceId || ''} 正在升级到 ${running.packageVersion || ''}，等待观察期结束，无需操作。` };
-  if (newCand) return { key: 'ready', label: '可以测试', tone: '#22c55e', icon: 'fa-box-archive', hint: `修复包 ${cand.packageVersion} 已就绪，下发到测试机验证；验证通过后再考虑正式推送。` };
+  if (r.status === 'REJECTED') return {key:'rejected',label:'已驳回'};
+  if (r.status !== 'APPROVED') return majorFindings(r).length
+    ? {key:'review',label:'待审批'} : {key:'observe',label:'仅观察'};
+  if (running) return {key:'testing',label:'验证中',test:running};
+  if (newCand) return {key:'ready',label:'待下发'};
   if (verdict?.source === 'ota-verification/v1' && verdict.outcome !== 'confirmed')
-    return {key:'need_pkg',label:'升级待核查',tone:'#ef4444',icon:'fa-triangle-exclamation',hint:verdict.summary};
-  if (lastC && verdict) return { key: 'done', label: '已判定', tone: '#22c55e', icon: 'fa-circle-check', hint: `测试结论：${verdict.decision || '—'}${verdict.summary ? '，' + verdict.summary : ''}` };
-  if (lastC) return { key: 'waiting', label: '等待判定', tone: '#a78bfa', icon: 'fa-hourglass-half', hint: '测试升级已下发，等待判定结果，无需操作。' };
-  return { key: 'need_pkg', label: '等修复包', tone: '#f59e0b', icon: 'fa-upload', hint: '已批准，上传修复固件即可；只保存为候选包，不影响正式升级。' };
+    return {key:'issue',label:'升级待核查',test:lastC};
+  if (lastC && verdict) return {key:'done',label:'已判定'};
+  if (lastC) return {key:'waiting',label:'等待判定',test:lastC};
+  return {key:'need_pkg',label:'待修复'};
 }
 
-const TODO_KEYS = ['review', 'ready', 'need_pkg'];
-const ACTIVE_KEYS = ['review', 'ready', 'need_pkg', 'testing', 'waiting'];
-const ORDER = { review: 0, ready: 1, need_pkg: 2, testing: 3, waiting: 4 };
+const ACTIVE_KEYS = ['review', 'ready', 'need_pkg', 'testing', 'waiting', 'issue'];
 
 export function viewFleet(state, api) {
   const fleet = state.fleet;
@@ -553,14 +495,12 @@ export function viewFleet(state, api) {
         reason ? btn(zh?'重新加载':'Retry',api.reload) : null));
   }
   const actor = actorOf(state);
-  const canAct = personCanAct(fleet, actor);
-  const filter = state.fleetFilter || { device: '', code: '', q: '' };
+  const canAct = !state.fleetRequest.stale && personCanAct(fleet, actor);
   const jobs = fleet.jobs || [];
   const waiting = jobs.filter((j) => j.state === 'WAITING_BRAIN').length;
   const allReports = fleet.reports || [];
   const campaigns = fleet.campaigns || [];
   const candidates = fleet.candidates || [];
-  const overlay = fleet.catalogOverlay || [];
   const testDevices = ((fleet.allowlists && fleet.allowlists.device) || []).filter((d) => d && d.enabled !== false && (d.role || 'test') === 'test');
   const userOptions = buildUserOptions(state, actor);
   const deviceOptions = buildDeviceOptions(state, fleet);
@@ -574,18 +514,8 @@ export function viewFleet(state, api) {
     return s.length > 14 ? s.slice(0, 8) + '…' : s;
   };
 
-  const reports = allReports.filter((r) => {
-    const blob = JSON.stringify(r);
-    if (filter.device && blob.indexOf(filter.device) < 0) return false;
-    if (filter.code && blob.indexOf(filter.code) < 0) return false;
-    if (filter.q && blob.toLowerCase().indexOf(String(filter.q).toLowerCase()) < 0) return false;
-    return true;
-  });
-
   const stageMap = new Map(allReports.map((r) => [r.reportId, stageOf(fleet, r)]));
-  const activeReports = allReports
-    .filter((r) => ACTIVE_KEYS.includes(stageMap.get(r.reportId).key))
-    .sort((a, b) => (ORDER[stageMap.get(a.reportId).key] - ORDER[stageMap.get(b.reportId).key]));
+  const activeReports = allReports.filter(r=>ACTIVE_KEYS.includes(stageMap.get(r.reportId).key));
   const setMode = async (mode) => {
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能改模式'), 'err'); return; }
     fleet.mode = mode;
@@ -871,60 +801,6 @@ export function viewFleet(state, api) {
     api.render();
   };
 
-  // ---- 待处理卡片 ----
-  const todoCard = (r) => {
-    const st = stageOf(fleet, r);
-    const findings = r.findings || [];
-    const devices = r.devices || [];
-    const pf = primaryFinding(r, false);
-    const who = devices[0] ? devName(devices[0]) : '';
-    const title = pf && pf.code
-      ? pf.code + (who ? ' · ' + who : '')
-      : label('fleetNoFault', '无故障') + (who ? ' · ' + who : '');
-    const side = [];
-    if (st.key === 'review') {
-      side.push(btn(label('fleetApprove', '批准'), () => approve(r, 'approve'), { class: 'gbtn btn-sm primary' }));
-      side.push(btn(label('fleetReject', '驳回'), () => approve(r, 'reject'), { class: 'gbtn btn-sm danger' }));
-    } else if (st.key === 'need_pkg') {
-      side.push(btn(label('fleetUploadPkg', '上传修复包'), () => openUpload(r), { class: 'gbtn btn-sm primary' }));
-    } else if (st.key === 'ready') {
-      const cand = candidates.filter((c) => c.reportId === r.reportId).pop();
-      side.push(btn(label('fleetDispatchTest', '下发到测试机'), () => openDispatch(r, cand), { class: 'gbtn btn-sm primary' }));
-      if (canAct) side.push(btn(getLang().startsWith('zh') ? '更换候选包' : 'Replace candidate', () => openUpload(r)));
-    }
-    side.push(btn(label('fleetView', '查看详情'), () => openReport(r)));
-    return itemCard({
-      icon: st.icon,
-      code: title,
-      on: TODO_KEYS.includes(st.key),
-      onOpen: () => openReport(r),
-      metas: [
-        chip(st.label, st.tone),
-        metaText(devices.length + ' ' + label('fleetDevicesUnit', '台设备') + ' · ' + findings.length + ' ' + label('fleetFindingsUnit', '个问题')),
-        metaText(r.reportId || ''),
-        metaText(fmtTime(r.updatedAt)),
-      ],
-      hint: label('fleetNextStep', '下一步') + '：' + st.hint,
-      side,
-    });
-  };
-
-  const reportRow = (r) => {
-    const st = stageMap.get(r.reportId) || stageOf(fleet, r);
-    return itemCard({
-      icon: st.icon,
-      code: r.reportId || '—',
-      onOpen: () => openReport(r),
-      metas: [
-        chip(st.label, st.tone),
-        chip(r.status || '—', STATUS_COLOR[r.status] || '#38bdf8'),
-        metaText((r.devices || []).length + ' ' + label('fleetDevicesUnit', '台设备') + ' · ' + (r.findings || []).length + ' ' + label('fleetFindingsUnit', '个问题')),
-        metaText(fmtTime(r.updatedAt)),
-      ],
-      side: [btn(label('fleetView', '查看详情'), () => openReport(r))],
-    });
-  };
-
   // ---- 弹窗：上传修复包 ----
   const uploadModal = () => {
     const d = state.fleetUploadDraft;
@@ -1005,18 +881,18 @@ export function viewFleet(state, api) {
         h('div',{class:'faint'},'同时开启 30 分钟 OTA 验证，仅采集升级与崩溃相关日志，回执上传后自动停止。'),
         noDevices
           ? h('div', { style: { color: '#f59e0b', lineHeight: 1.6 } },
-            label('fleetNoTestDevice', '测试设备白名单为空，请先到页面底部「高级设置」里加入测试设备。'))
+            label('fleetNoTestDevice', '请先在「系统设置」里加入测试设备。'))
           : field(h('select', {
             onchange: (e) => { d.deviceId = e.target.value; },
           },
           ...testDevices.map((x) => h('option', { value: x.id, selected: d.deviceId === x.id }, devLabel.get(x.id) || x.id)))),
       ],
       [
-        btn(label('cancel', '取消'), closeModal),
+        btn(label('cancel', '取消'), closeModal,{disabled:d.busy}),
         btn(d.busy ? label('fleetSending', '下发中…') : label('fleetDispatch', '下发测试升级'), confirmDispatch,
           { class: 'gbtn btn-sm primary', disabled: !!d.busy || noDevices }),
       ],
-      closeModal,
+      closeModal, d.busy,
     );
   };
 
@@ -1026,20 +902,13 @@ export function viewFleet(state, api) {
   const brainText = fleet.brainPresent
     ? label('fleetBrainOn', '分析会话在线')
     : label('fleetBrainOff', '分析会话未运行，新问题会等待分析');
-  const hero = h('div', { class: 'glass logs-hero' },
-    h('div', {},
-      h('div', { class: 'logs-kicker' }, label('tabFleet', '自升级')),
-      h('h1', {}, label('fleetHeroTitle', '设备自升级')),
-      h('div', { class: 'logs-hero-sub' }, label('fleetHeroSub', '设备出现问题时，这里告诉你下一步该点哪个按钮。每件事只有一个主按钮。')),
-      h('div', { class: 'logs-hero-meta' },
-        fleet.mode === 'paused' ? chip(label('fleetPausedNotice', '已暂停：不会下发新的测试升级'), '#ef4444') : null,
-        canAct ? null : chip(label('fleetReadonly', '只读：你不在人员白名单内'), '#ef4444'),
-      ),
-    ),
-    h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'flex-end' } },
-      btn(label('fleetRefresh', '刷新'), api.reload),
-    ),
-  );
+  const zh = getLang().startsWith('zh');
+  const modeNames = {manual:zh?'手动模式':'Manual',auto:zh?'自动模式':'Automatic',paused:zh?'已暂停下发':'Paused'};
+  const hero = h('header',{class:'glass logs-hero fw-hero'},
+    h('div',{class:'fw-controls'},h('h1',{},label('fleetHeroTitle','设备自升级')),
+      h('span',{class:'fw-badge '+(fleet.mode==='paused'?'fw-issue':'fw-testing')},modeNames[fleet.mode||'manual']),
+      canAct ? null : metaText(zh?'只读':'Read-only')),
+    btn(label('fleetRefresh','刷新'),api.reload));
 
   // ---- 待审批按故障码归类 ----
   const reviewReports = activeReports.filter((r) => stageMap.get(r.reportId).key === 'review');
@@ -1049,7 +918,9 @@ export function viewFleet(state, api) {
     const pf = primaryFinding(r, true);
     const code = (pf && pf.code) || '—';
     if (!groupMap.has(code)) groupMap.set(code, { code, sev: sevOf(pf), reports: [] });
-    groupMap.get(code).reports.push(r);
+    const group = groupMap.get(code);
+    if (SEV_RANK[sevOf(pf)] < SEV_RANK[group.sev]) group.sev = sevOf(pf);
+    group.reports.push(r);
   }
   const groups = [...groupMap.values()];
   for (const g of groups) {
@@ -1105,7 +976,7 @@ export function viewFleet(state, api) {
         h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
           ...[...byCode.entries()].map(([code, n]) => chip(code + ' × ' + n, '#f97316'))),
         h('div', { class: 'faint', style: { lineHeight: 1.6 } },
-          label('fleetRejectNote', '驳回后不再出现在待处理，不会生成修复任务；仍可在「高级设置 → 全部报告」中查看。')),
+          label('fleetRejectNote', '驳回后不再出现在待处理，不会生成修复任务；仍可在「历史记录 → 全部报告」中查看。')),
       ],
       [
         btn(label('cancel', '取消'), closeModal),
@@ -1116,82 +987,6 @@ export function viewFleet(state, api) {
     );
   };
 
-  state.fleetGroupOpen = state.fleetGroupOpen || {};
-  const groupCard = (g) => {
-    const open = !!state.fleetGroupOpen[g.code];
-    const latest = g.reports[0];
-    const devs = [...g.devices];
-    const card = itemCard({
-      icon: 'fa-triangle-exclamation',
-      code: g.code + (devs.length === 1 ? ' · ' + devName(devs[0]) : ''),
-      on: true,
-      onOpen: () => openReport(latest),
-      metas: [
-        chip(label('fleetReview', '待你审批'), '#38bdf8'),
-        chip(g.sev || 'error', SEV_COLOR[g.sev] || '#f97316'),
-        metaText(g.reports.length + ' ' + label('fleetReportsUnit', '份报告') + ' · ' + devs.length + ' ' + label('fleetDevicesUnit', '台设备')
-          + ' · ' + label('fleetHits', '共') + ' ' + g.hits + ' ' + label('fleetHitsUnit', '次')),
-        metaText(label('fleetLatest', '最近') + ' ' + fmtTime(latest.updatedAt)),
-      ],
-      hint: label('fleetNextStep', '下一步') + '：' + (g.reports.length > 1
-        ? label('fleetGroupHint', '同一类问题。确认真实存在就批准（保留最新一份，其余自动合并）；误报就全部驳回。')
-        : label('fleetSingleHint', '确认问题真实存在就批准；误报或暂不处理就驳回。')),
-      side: [
-        btn(label('fleetApprove', '批准'), () => approveGroup(g), { class: 'gbtn btn-sm primary' }),
-        btn(g.reports.length > 1 ? label('fleetRejectGroup', '全部驳回') : label('fleetReject', '驳回'),
-          () => (g.reports.length > 1 ? rejectReports(g.reports, g.code) : approve(latest, 'reject')), { class: 'gbtn btn-sm danger' }),
-        g.reports.length > 1
-          ? btn(open ? label('fleetCollapse', '收起') : label('fleetExpand', '展开 ') + g.reports.length, () => {
-            state.fleetGroupOpen[g.code] = !open; api.render();
-          })
-          : btn(label('fleetView', '查看详情'), () => openReport(latest)),
-      ],
-    });
-    if (!open) return card;
-    return h('div', {},
-      card,
-      h('div', { style: { marginLeft: '28px', marginTop: '6px' } }, stack(g.reports.map(reportRow))));
-  };
-
-  const todoN = groups.length + otherActive.filter((r) => TODO_KEYS.includes(stageMap.get(r.reportId).key)).length;
-
-  // ---- 待处理列表 ----
-  const todoBar = h('div', { class: 'glass logs-dock' },
-    h('b', { style: { fontSize: '15px' } }, todoN > 0
-      ? label('fleetTodoCount', '待你处理 ') + todoN + label('fleetTodoUnit', ' 件')
-        + (reviewReports.length > groups.length ? '（' + reviewReports.length + ' ' + label('fleetReportsUnit', '份报告') + '）' : '')
-      : label('fleetTodoNone', '暂时没有需要你处理的问题')),
-    metaText(label('fleetProcessing', '进行中 ') + otherActive.filter((r) => !TODO_KEYS.includes(stageMap.get(r.reportId).key)).length
-      + ' · ' + label('fleetWaiting', '待分析') + ' ' + waiting
-      + ' · ' + label('fleetObserveN', '仅警告已忽略') + ' ' + observeN, { marginLeft: 'auto' }),
-    reviewReports.length && canAct
-      ? btn(label('fleetRejectAll', '全部驳回') + ' (' + reviewReports.length + ')',
-        () => rejectReports(reviewReports, label('fleetAllReview', '全部待审批报告')), { class: 'gbtn btn-sm danger' })
-      : null,
-  );
-  const todoCards = [...groups.map(groupCard), ...otherActive.map(todoCard)];
-  const request = state.fleetRequest;
-  const recent = campaigns.filter(c=>c.verificationVersion === 1).slice().reverse();
-  const notices = recent.filter((c,i)=>pending(c) || i < 3);
-  const verification = h('div',{},
-    request.stale || request.warning ? h('div',{role:'alert',style:{color:'#f59e0b'}},
-      request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
-    ...notices.map(c=>{
-      const v = fleet.verdicts.find(x=>x.campaignId === c.campaignId);
-      const alert = v && v.outcome !== 'confirmed';
-      return h('div',{class:'glass logs-dock',role:alert?'alert':'status'},
-        h('b',{},devName(c.deviceId)+' · OTA '+c.packageVersion),
-        chip(v ? (alert?'需核查':'已转正') : '等待验证',v ? (alert?'#ef4444':'#22c55e') : '#f59e0b'),
-        metaText(v ? v.summary + (v.crashDetected ? ' 检出崩溃信号。' : '') : '验证截至 '+fmtTime(c.verifyUntil)),
-        metaText(v?.firmwareVersion ? '实际版本 '+v.firmwareVersion : ''),
-        metaText(c.campaignId,MONO));
-    }));
-  const todoList = todoCards.length
-    ? stack(todoCards)
-    : notices.length || request.stale || request.warning ? null : emptyCard('fa-circle-check', label('fleetNoTodo', '一切正常'),
-      label('fleetNoTodoHint', '只有严重故障（critical / error）需要你处理；仅警告的报告会自动归为观察，可在「全部报告」里查看。'));
-
-  // ---- 高级设置（默认折叠） ----
   const modeSeg = h('div', { class: 'seg' },
     ...[
       ['manual', label('fleetManual', '手动')],
@@ -1200,32 +995,11 @@ export function viewFleet(state, api) {
     ].map(([k, text]) => h('button', {
       type: 'button',
       class: (fleet.mode || 'manual') === k ? 'on' : '',
-      onclick: () => setMode(k),
+      disabled: !canAct, onclick: () => setMode(k),
     }, text)));
 
-  const advFilter = h('div', { class: 'glass logs-dock' },
-    selectBox(filter.device, deviceOptions, (v) => { state.fleetFilter.device = v; api.render(); },
-      label('fleetAllDevices', '全部设备'), { field: false }),
-    selectBox(filter.code, codeOptions, (v) => { state.fleetFilter.code = v; api.render(); },
-      label('fleetAllCodes', '全部故障码'), { field: false }),
-    searchBox(filter.q, (v) => { state.fleetFilter.q = v; api.render(); },
-      label('fleetSearch', '搜索报告 ID / 摘要…')),
-    (filter.device || filter.code || filter.q) ? btn(label('fleetClearFilter', '清空'), () => {
-      state.fleetFilter = { device: '', code: '', q: '' };
-      api.render();
-    }) : null,
-    metaText(reports.length + ' / ' + allReports.length, { marginLeft: 'auto', whiteSpace: 'nowrap' }),
-  );
-
-  const block = (title, items, limit, mapFn) => [
-    groupTitle(title, items.length),
-    items.length
-      ? stack(items.slice(-limit).reverse().map(mapFn))
-      : metaText(label('fleetNone', '暂无记录')),
-  ];
-
   const allowChip = (kind, x, labelMap) => {
-    const c = x.enabled === false ? '#94a3b8' : '#22c55e';
+    const c = x.enabled === false ? 'var(--text-md)' : 'var(--fw-green)';
     const text = (labelMap.get(x.id) || x.id || '') + (x.role ? ' · ' + x.role : '');
     return h('span', {
       style: {
@@ -1251,48 +1025,23 @@ export function viewFleet(state, api) {
     const existing = new Set(items.map((x) => x.id));
     const avail = (options || []).filter((o) => !existing.has(o.value));
     const labelMap = new Map((options || []).map((o) => [o.value, o.label]));
-    return h('div', { class: 'glass ota-panel', style: { marginBottom: '12px' } },
+    return h('div', { class: 'glass ota-panel fw-allow' },
       h('h3', {}, h('span', { class: 'logs-source-ico' }, h('i', { class: 'fa-solid ' + icon })), title),
       h('div', { class: 'faint', style: { marginBottom: '8px' } }, hint),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' } },
         items.length ? items.map((x) => allowChip(kind, x, labelMap)) : metaText('—')),
-      h('div', { class: 'row-actions', style: { justifyContent: 'flex-start', alignItems: 'center' } },
-        selectBox(state.fleetDraft[kind], avail, (v) => { state.fleetDraft[kind] = v; }, placeholder, { field: true, style: { minWidth: '260px' } }),
+      canAct && h('div', { class:'fw-controls' },
+        selectBox(state.fleetDraft[kind], avail, (v) => { state.fleetDraft[kind] = v; }, placeholder, { field: true }),
         btn(label('fleetAdd', '加入'), () => addAllow(kind))),
     );
   };
 
-  const advTab = state.fleetAdvTab || 'settings';
-  const setAdvTab = (t) => { state.fleetAdvTab = t; api.render(); };
-  const advTabs = [
-    ['settings', label('fleetAdvSettings', '设置与白名单')],
-    ['reports', label('fleetAllReports', '全部报告') + ' (' + reports.length + ')'],
-    ['packages', label('fleetAdvPackages', '修复包与升级') + ' (' + (candidates.length + campaigns.length) + ')'],
-    ['history', label('fleetAdvHistory', '任务与流水') + ' (' + jobs.length + ')'],
-  ];
-  const advTabBar = h('div', {
-    class: 'seg',
-    role: 'tablist',
-    style: { marginTop: '12px', marginBottom: '12px', flexWrap: 'wrap' },
-  }, ...advTabs.map(([id, text]) => h('button', {
-    type: 'button',
-    role: 'tab',
-    class: advTab === id ? 'on' : '',
-    'aria-selected': advTab === id ? 'true' : 'false',
-    onclick: () => setAdvTab(id),
-  }, text)));
-
-  let advBody = [];
-  if (advTab === 'settings') {
-    advBody = [
-      chip(brainText, fleet.brainPresent ? '#22c55e' : '#f59e0b'),
-      groupTitle(label('fleetModeTitle', '运行模式与操作'), null),
-      h('div', { class: 'logs-dock', style: { padding: '0 0 6px' } },
-        modeSeg,
-        btn(label('fleetAskAnalysis', '请求分析'), () => requestAnalysis().catch((e) => api.toast((e && e.message) || String(e), 'err'))),
-
-      ),
-      groupTitle(label('fleetAllowTitle', '白名单'), null),
+  const settings = () => h('div',{class:'fw-stack'},
+    h('section',{class:'glass fw-panel'},
+      h('div',{class:'fw-between'},h('h3',{},label('fleetModeTitle','运行模式与操作')),modeSeg),
+      h('div',{class:'fw-between'},h('span',{class:'fw-muted'},brainText),
+        canAct ? btn(label('fleetAskAnalysis','请求分析'),()=>requestAnalysis().catch(e=>api.toast(e.message,'err'))) : null)),
+    h('div',{class:'fw-settings'},
       allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
         label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
         userOptions, label('fleetPickUser', '选择用户…')),
@@ -1301,96 +1050,23 @@ export function viewFleet(state, api) {
         deviceOptions, label('fleetPickDevice', '选择设备…')),
       allowPanel('code', label('fleetCode', '自动处理故障码'), 'fa-tags',
         label('fleetCodeHint', '故障码白名单，按原有规则生效'),
-        codeOptions, label('fleetPickCode', '选择故障码…')),
-    ];
-  } else if (advTab === 'reports') {
-    advBody = [
-      advFilter,
-      reports.length
-        ? stack(reports.map(reportRow))
-        : metaText(label('fleetNone', '暂无记录')),
-    ];
-  } else if (advTab === 'packages') {
-    advBody = [
-      groupTitle(label('fleetCandidates', '修复包（候选）'), candidates.length),
-      candidates.length
-        ? stack(candidates.slice().reverse().map((c) => itemCard({
-          icon: 'fa-box-archive',
-          code: c.packageVersion || '—',
-          metas: [
-            chip(c.latestPackage ? 'latest' : 'candidate', c.latestPackage ? '#22c55e' : '#f59e0b'),
-            c.reportId ? metaText('report ' + c.reportId) : null,
-            metaText(fmtTime(c.builtAt)),
-            metaText(c.objectKey || '', MONO),
-          ],
-        })))
-        : metaText(label('fleetNone', '暂无记录')),
-      ...block(label('fleetCampaigns', '测试升级'), campaigns, 20, (c) => itemCard({
-        icon: 'fa-rocket',
-        code: c.campaignId || '—',
-        metas: [
-          chip(c.state || '—', CAMPAIGN_COLOR[c.state] || '#94a3b8'),
-          metaText(c.deviceId || '—'),
-          metaText(c.packageVersion || ''),
-          metaText(fmtTime(c.createdAt)),
-        ],
-      })),
-      ...block(label('fleetVerdict', '判定'), fleet.verdicts || [], 20, (v) => itemCard({
-        icon: 'fa-gavel',
-        code: v.campaignId || '—',
-        metas: [chip(v.outcome || v.decision || '—', '#38bdf8'), metaText(v.summary || ''),
-          v.firmwareVersion ? metaText('实际版本 '+v.firmwareVersion+' · 启动 '+v.bootAttempts+' 次') : null,
-          v.receipt ? metaText(v.receipt,MONO) : null],
-      })),
-    ];
-  } else {
-    advBody = [
-      groupTitle(label('fleetProposed', '待确认故障码'), overlay.length),
-      overlay.length
-        ? stack(overlay.map((c) => itemCard({ icon: 'fa-tags', code: c.code || '—', metas: [chip(c.status || 'proposed', '#f59e0b')] })))
-        : metaText(label('fleetNone', '暂无记录')),
-      ...block(label('fleetJobs', '分析任务'), jobs, 30, (j) => itemCard({
-        icon: 'fa-list-check',
-        code: j.jobId || '—',
-        metas: [
-          metaText(j.deviceId || '—'),
-          chip(j.state || '—', JOB_COLOR[j.state] || '#94a3b8'),
-          j.analysisRequested ? chip('analysis requested', '#38bdf8') : null,
-        ],
-      })),
-      ...block(label('fleetAudit', '审计流水'), fleet.audit || [], 30, (a) => itemCard({
-        icon: 'fa-clock-rotate-left',
-        code: (a.action || '') + ' · ' + (a.target || ''),
-        metas: [metaText(a.actor || ''), metaText(a.detail || ''), metaText(fmtTime(a.at))],
-      })),
-    ];
-  }
+        codeOptions, label('fleetPickCode', '选择故障码…'))));
 
-  const advanced = h('details', {
-    class: 'glass',
-    style: { padding: '12px 16px', marginTop: '16px' },
-    open: !!state.fleetAdvOpen,
-    ontoggle: (e) => { state.fleetAdvOpen = e.target.open; },
-  },
-  h('summary', { style: { cursor: 'pointer', fontWeight: 700, fontSize: '14px' } },
-    label('fleetAdvanced', '高级设置与历史记录（一般不用管）')),
-  advTabBar,
-  ...advBody,
-  );
-
+  const request = state.fleetRequest;
   const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
   return h('div', { class: 'logs-page fleet-page' },
     viewing ? reportModal(viewing, {
       close: () => { state.fleetReportView = null; api.render(); },
-      approve: (d) => approve(viewing, d),
+      approve: canAct ? (d) => approve(viewing, d) : null,
     }) : null,
     modal,
     hero,
-    verification,
-    diagnostics(state, deviceOptions, canAct, id => deviceIsTest(fleet, id)),
-    todoBar,
-    todoList,
-    advanced,
+    request.stale || request.warning ? h('div',{class:'fw-alert',role:'alert'},
+      request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
+    workspace({state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
+      openReport,openUpload,openDispatch,approveGroup,rejectReports,approve,settings,
+      deviceOptions,codeOptions,waiting,observeN,
+      diagnostics:()=>diagnostics(state,deviceOptions,canAct,id=>deviceIsTest(fleet,id))}),
   );
 }

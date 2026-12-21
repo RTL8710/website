@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261221h';
+import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261221i';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -217,7 +217,7 @@ function clearAdminPersist() {
 }
 function clearAdminDataCache() {
   state.fleet = state.fleetRequest = state.fleetError = null;
-  state.fleetFilter = state.fleetModal = state.fleetReportView = null;
+  state.fleetUI = state.fleetFilter = state.fleetModal = state.fleetReportView = null;
   state.fleetDraft = state.fleetUploadDraft = state.fleetDispatchDraft = null;
   state.users = state.devices = state.binds = state.packages = state.records = null;
   state.recordsMeta = null;

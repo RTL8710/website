@@ -4,7 +4,7 @@ import { resolvedCreds } from '../lib/auth.js';
 import { sendCommand } from '../lib/iot-rpc.js';
 import { listS3Objects, getS3Object } from '../lib/sigv4.js';
 import { getLang } from './i18n.js';
-import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221e';
+import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221i';
 import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221f';
 
 const uid = () => crypto.randomUUID();
@@ -23,14 +23,14 @@ export function diagnostics(state, devices, canAct, isTest) {
     if (!cached.root.isConnected) queueMicrotask(cached.resume);
     return cached.root;
   }
-  const root = h('section',{class:'glass',style:{padding:'16px',marginTop:'14px',minWidth:'0'}});
+  const root = h('section',{class:'fw-stack fw-diagnostics'});
   const session = state.session, region = COGNITO.region, bucket = S3_BUCKET;
   panels.set(state,{session,key,root,resume:()=>{if (live() && canAct) paint();}});
   const live = () => panels.get(state)?.root === root && session === state.session &&
     region === COGNITO.region && bucket === S3_BUCKET && root.isConnected;
   const title = h('strong',{},t('远程诊断','Remote diagnostics'));
   if (!canAct) {
-    root.append(row(title,note(t('无诊断操作权限','Diagnostics permission required'))));
+    root.append(h('div',{class:'glass fw-panel'},row(title,note(t('无诊断操作权限','Diagnostics permission required')))));
     return root;
   }
   const labels = {off:t('已关闭','Off'), timed:t('限时定时','Timed'),fault_only:t('仅异常','Faults only'),
@@ -60,8 +60,11 @@ export function diagnostics(state, devices, canAct, isTest) {
   });
   const body = h('div'), message = h('div',{role:'status',style:{fontSize:'13px',margin:'6px 0',color:'var(--accent)'}});
   const history = h('div'), detail = h('div');
-  root.append(row(title,device,note(t('默认关闭 · 仅查看本设备日志 · 不调用 AI','Off by default · Selected device only · No AI'))),
-    body,message,detail,history);
+  const identity = note('');
+  body.className='fw-stack';
+  root.append(h('div',{class:'glass fw-panel'},h('div',{class:'fw-between'},
+    row(title,device,identity),note(t('默认关闭 · 仅查看本设备日志 · 不调用 AI','Off by default · Selected device only · No AI'))),
+    message),body,history,detail);
 
   async function run(fn) {
     if (!live() || busy || !id) return;
@@ -120,8 +123,8 @@ export function diagnostics(state, devices, canAct, isTest) {
   }
   async function openLog(item,requestId) {
     const stamp = h('strong',{},time(item.lastModified));
-    detail.replaceChildren(row(stamp,note(t('正在读取日志…','Loading log…'))));
-    if (!requestId) detail.scrollIntoView({block:'center'});
+    detail.replaceChildren();
+    message.textContent=t('正在读取日志…','Loading log…');
     try {
       const creds = await resolvedCreds();
       if (!live()) { detail.replaceChildren(); return; }
@@ -132,6 +135,7 @@ export function diagnostics(state, devices, canAct, isTest) {
       detail.replaceChildren(row(stamp,note(t('日志读取失败','Failed to read log')),
         h('button',{type:'button',class:'gbtn btn-sm',onclick:()=>run(()=>openLog(item,requestId))},
           t('重试','Retry'))));
+      if (live()) detail.scrollIntoView({block:'center'});
       throw err;
     }
   }
@@ -141,11 +145,25 @@ export function diagnostics(state, devices, canAct, isTest) {
       const a = h('a',{href:url,download:item.key.split('/').pop().replace(/\.gz$/,'')});
       a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
     }},t('下载 JSON','Download JSON'));
-    detail.replaceChildren(row(stamp,note(labels[batch.reason] || String(batch.reason)),
-      note(String(batch.firmwareVersion||'')),download,
-      h('button',{class:'gbtn btn-sm',type:'button',onclick:()=>detail.replaceChildren()},t('收起','Close'))),
-      eventView(batch.events,summary.ignored,zh),
-      diagnosticView(batch,summary,state.fleetFaultCatalog,zh));
+    const {diagnosis,metrics} = diagnosticView(batch,summary,state.fleetFaultCatalog,zh);
+    const views = [[t('原始日志','Original log'),eventView(batch.events,summary.ignored,zh)],
+      [t('自诊断结果','Diagnosis'),diagnosis],[t('设备指标','Device metrics'),metrics]];
+    const content = h('div',{class:'fw-log-body'});
+    const tabs = h('div',{class:'fw-pills'});
+    const select = index => {
+      Array.from(tabs.children).forEach((el,i)=>el.setAttribute('aria-pressed',String(i===index)));
+      content.replaceChildren(views[index][1]);
+    };
+    views.forEach(([name],i)=>tabs.append(h('button',{type:'button',onclick:()=>select(i)},name)));
+    select(0);
+    const close = ()=>detail.replaceChildren();
+    const exit = h('button',{class:'gbtn btn-sm',type:'button',onclick:close},t('关闭','Close'));
+    detail.replaceChildren(h('div',{class:'modal-mask',onclick:e=>{if(e.target===e.currentTarget) close();},
+      onkeydown:e=>{if(e.key==='Escape') close();}},
+      h('section',{class:'glass modal fw-log',role:'dialog','aria-modal':'true','aria-label':t('日志详情','Log details')},
+        h('div',{class:'fw-between'},row(stamp,note(labels[batch.reason] || String(batch.reason)),
+          note(String(batch.firmwareVersion||''))),row(download,exit)),tabs,content)));
+    exit.focus({preventScroll:true});
   }
 
   // ListObjects does not expose codes. Read at most twelve unindexed batches per explicit click.
@@ -173,7 +191,7 @@ export function diagnostics(state, devices, canAct, isTest) {
     const options = [['',t('全部原因','All reasons')],...['manual','timer','trigger','post_ota'].map(k=>[k,labels[k]])];
     const why = choose(t('上报原因','Reason'),options,query.reason||'',change('reason'));
     why.disabled=busy;
-    history.className='diag-history';
+    history.className='glass fw-panel diag-history';
     history.append(row(h('strong',{},t('日志记录','History')),dateField('from',t('从','From')),
       dateField('until',t('至','Through')),why,codeInput,
       h('button',{type:'button',class:'gbtn btn-sm',disabled:busy,onclick:apply},t('筛选','Apply')),
@@ -237,7 +255,14 @@ export function diagnostics(state, devices, canAct, isTest) {
   function paint() {
     clearInterval(timer);
     body.replaceChildren(); history.replaceChildren();
-    if (!id) return;
+    history.hidden = !logs.length;
+    const selected = state.devices?.find(d=>(d.uuid || d.deviceUuid || d.id)===id);
+    identity.textContent = [selected?.online==null ? '' : selected.online ? t('在线','Online') : t('离线','Offline'),
+      selected?.firmware].filter(Boolean).join(' · ');
+    if (!id) {
+      body.append(h('div',{class:'glass fw-empty'},t('选择设备后查看状态、发起诊断或读取日志。','Select a device to check status, diagnose or read logs.')));
+      return;
+    }
     const active = info?.enable;
     const status = h('strong');
     const countdown = () => {
@@ -263,12 +288,16 @@ export function diagnostics(state, devices, canAct, isTest) {
       countdown();
       if (active) timer = setInterval(countdown,1000);
     }
-    body.append(row(status,button(t('刷新设备状态','Refresh status'),refresh),
+    const once = h('section',{class:'glass fw-panel'},h('h3',{},t('单次上报','Snapshot')));
+    const sessionPanel = h('section',{class:'glass fw-panel'},h('h3',{},t('限时诊断','Diagnostic session')));
+    const overview = h('div',{class:'glass fw-panel'});
+    body.append(overview);
+    overview.append(row(status,button(t('刷新设备状态','Refresh status'),refresh),
       ...(info?[note('UTC '+t('今日请求','Today')+' '+info.dailyAttempts+'/100 · '+size(info.dailyBytes)+' / 10 MiB'),
         note(t('最近状态','Last')+' ' +localStatus(info.lastStatus)+' · '+t('成功 / 失败','OK / failed')+' '+info.shippedCount+' / '+info.failedCount)]:[])));
     if (info && !active) {
-      body.append(note(t('每次诊断最多尝试上传 20 次或 2 MiB，达到任一上限即停止。','Stops at 20 attempts or 2 MiB per session.')));
-      body.append(row(choose(t('诊断模式','Mode'),modes.filter(m=>m!=='ota_diag'||isTest(id)).map(m=>[m,labels[m]]),
+      sessionPanel.append(note(t('每次诊断最多尝试上传 20 次或 2 MiB，达到任一上限即停止。','Stops at 20 attempts or 2 MiB per session.')));
+      sessionPanel.append(row(choose(t('诊断模式','Mode'),modes.filter(m=>m!=='ota_diag'||isTest(id)).map(m=>[m,labels[m]]),
         mode,e=>{mode=e.target.value;paint();}),field(t('时长','Duration'),'duration',durationOptions),
         mode==='timed'?field(t('间隔','Interval'),'interval',[1,5,10,15,30,60].map(v=>[v,v+' min'])):null,
         mode==='ota_diag'?h('input',{placeholder:t('候选版本','Candidate version'),value:fields.version,oninput:e=>{fields.version=e.target.value.trim();}}):null,
@@ -285,16 +314,20 @@ export function diagnostics(state, devices, canAct, isTest) {
         if (action==='stop' && logs.length) await load();
         return action==='stop'?t('诊断已停止','Stopped'):t('诊断已延长 30 分钟','Extended 30 minutes');
       };
-      body.append(row(note(info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
+      sessionPanel.append(row(note(info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
         note(t('到期 ','Until ')+time(info.expiresAt*1000)),/^fleet-[0-9a-f]{32}$/.test(info.sessionId)
           ? note(t('测试升级验证中，停止后可能无法收到回执','Test OTA active. Stopping may prevent receipt delivery.'))
           : button(t('延长 30 分钟','Extend 30 min'),()=>act('extend')),
         button(t('立即停止','Stop now'),()=>act('stop'),true)));
     }
-    if (info) body.append(row(field(t('日志级别','Level'),'level',[['info','INFO+'],['warning','WARN+'],['error','ERROR+']]),
-      field(t('模块','Module'),'module',[['all',t('全部','All')],...['system','crash','mqtt','camera','record','memory','agora','kvs','ota'].map(k=>[k,k])]),
-      field(t('单次回溯','Snapshot range'),'lookback',durationOptions),
+    if (info) {
+      overview.append(row(note(t('采集条件','Collection filters')),field(t('日志级别','Level'),'level',[['info','INFO+'],['warning','WARN+'],['error','ERROR+']]),
+      field(t('模块','Module'),'module',[['all',t('全部','All')],...['system','crash','mqtt','camera','record','memory','agora','kvs','ota'].map(k=>[k,k])])));
+      once.append(note(t('只请求一次日志，不开启持续诊断。','One upload without starting a session.')),
+        row(field(t('单次回溯','Snapshot range'),'lookback',durationOptions),
       button(t('点名上报一次','Request snapshot'),snapshot,true,info.snapshotPending)));
+      body.append(h('div',{class:'fw-split'},once,sessionPanel));
+    }
     body.append(row(button(t('查看 / 刷新日志记录','Load / refresh logs'),load),
       note(t('仅按需从 S3 读取，不更改审批记录。','Reads S3 on demand. Approvals are unchanged.'))));
     if (logs.length) renderHistory();

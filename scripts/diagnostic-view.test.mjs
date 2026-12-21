@@ -7,11 +7,11 @@ import { summarize } from '../console/admin/diagnostic-log.js';
 const hooks = registerHooks({
   resolve(specifier,context,next) {
     if (specifier !== '../lib/ui.js') return next(specifier,context);
-    const mock = 'export const h=(tag,props,...children)=>({tag,props,children})';
+    const mock = 'export const h=(tag,props,...children)=>({tag,props,children,append(...kids){children.push(...kids)}})';
     return {shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(mock)};
   },
 });
-const {eventView} = await import('../console/admin/diagnostic-view.js');
+const {eventView,diagnosticView} = await import('../console/admin/diagnostic-view.js');
 hooks.deregister();
 
 function view(events) {
@@ -56,4 +56,36 @@ test('an empty upload is distinct from a hidden batch',()=>{
   const {lines,toggle} = view([]);
   assert.match(lines.textContent,/此批次没有日志记录/);
   assert.equal(toggle,null);
+});
+
+test('log search works independently of noise filtering and resets to original text',()=>{
+  const events=[maintenance,{level:'ERROR',message:'Abnormal restart'}];
+  const root=eventView(events,1,true);
+  const [header,lines]=root.children;
+  const [,toggle,search,copy]=header.children;
+  const full=lines.textContent;
+  search.value='SAMPLE';
+  search.props.oninput();
+  assert.match(lines.textContent,/sample.MP4/);
+  assert.doesNotMatch(lines.textContent,/restart/);
+  toggle.props.onclick();
+  assert.equal(copy.disabled,true);
+  search.value='';
+  search.props.oninput();
+  toggle.props.onclick();
+  assert.equal(lines.textContent,full);
+  assert.equal(copy.disabled,false);
+});
+
+test('device metrics come from the selected batch and legacy logs keep the diagnosis without invented readings',()=>{
+  const batch={events:[],diagnosis:{version:1,health:{cpuPercent:13.5,mqtt:true,ota:'confirmed'}}};
+  const current=diagnosticView(batch,summarize(batch,[]),[],true);
+  assert.match(JSON.stringify(current.metrics),/13.5%/);
+  assert.match(JSON.stringify(current.diagnosis),/已转正/);
+  assert.doesNotMatch(JSON.stringify(current.diagnosis),/13.5%/);
+  const old={events:[]};
+  const legacy=diagnosticView(old,summarize(old,[]),[],true);
+  assert.match(JSON.stringify(legacy.metrics),/未采集设备指标/);
+  assert.doesNotMatch(JSON.stringify(legacy.metrics),/13.5%/);
+  assert.match(JSON.stringify(legacy.diagnosis),/历史日志初筛/);
 });

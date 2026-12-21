@@ -1,5 +1,5 @@
 import { h } from '../lib/ui.js';
-import { isNoise } from './diagnostic-log.js?v=20261221b';
+import { isNoise } from './diagnostic-log.js?v=20261221f';
 
 const valid = v => Number.isFinite(v) && v >= 0;
 const date = v => v ? new Date(v).toLocaleString() : '—';
@@ -16,18 +16,31 @@ export function eventView(events, ignored, zh) {
     display();
   }});
   function display() {
-    const visible = filtered ? events.filter(e=>!isNoise(e.message)) : events;
-    title.textContent = (filtered?t('筛选后日志','Filtered log'):t('原始日志','Original log'))+
-      ' · '+visible.length+(filtered?' / '+events.length:'');
+    const query = (search.value||'').trim().toLowerCase();
+    const format = e=>[e.ts,e.level,e.module,e.message].join('  ');
+    const visible = events.filter(e=>(!filtered || !isNoise(e.message)) &&
+      (!query || format(e).toLowerCase().includes(query)));
+    copy.textContent=t('复制日志','Copy log');
+    copy.disabled=!visible.length;
+    title.textContent = (filtered||query?t('筛选后日志','Filtered log'):t('原始日志','Original log'))+
+      ' · '+visible.length+(filtered||query?' / '+events.length:'');
     toggle.textContent = filtered ? t('显示全部','Show all') :
       t('隐藏维护和探针日志','Hide maintenance and probes')+' ('+ignored+')';
-    lines.textContent = visible.length ? visible.map(e=>[e.ts,e.level,e.module,e.message].join('  ')).join('\n') :
-      events.length ? t('全部记录已隐藏，点击“显示全部”恢复。','All events hidden. Select Show all to restore them.') :
+    lines.textContent = visible.length ? visible.map(format).join('\n') :
+      query ? t('未匹配到日志。','No matching events.') : events.length ? t('全部记录已隐藏，点击“显示全部”恢复。','All events hidden. Select Show all to restore them.') :
       t('此批次没有日志记录。','This batch contains no events.');
     lines.scrollTop = 0;
   }
+  const search = h('input',{type:'search',placeholder:t('筛选原始日志','Filter log lines'),
+    'aria-label':t('筛选原始日志','Filter log lines'),oninput:()=>display()});
+  const copy = h('button',{type:'button',class:'gbtn btn-sm',onclick:async()=>{
+    try {
+      await navigator.clipboard.writeText(lines.textContent);
+      copy.textContent=t('已复制','Copied');
+    } catch (_) { copy.textContent=t('请手动复制','Copy manually'); }
+  }},t('复制日志','Copy log'));
   display();
-  return h('div',{class:'diag-events'},h('div',{class:'diag-head'},title,ignored ? toggle : null),lines);
+  return h('div',{class:'diag-events'},h('div',{class:'diag-head'},title,ignored ? toggle : null,search,copy),lines);
 }
 
 // Health belongs to one batch. Never fill historical gaps with the current device state.
@@ -38,7 +51,8 @@ export function diagnosticView(batch, summary, catalog, zh) {
   const unknown = t('未采集','Not sampled');
   const box = h('div',{class:'diag-result'});
   const grid = h('div',{class:'diag-grid'});
-  const metric = (name,value,tone='neutral')=>grid.append(h('div',{class:'diag-metric '+tone},
+  const signals = h('div',{class:'diag-grid'});
+  const metric = (name,value,tone='neutral',target=grid)=>target.append(h('div',{class:'diag-metric '+tone},
     h('span',{},name), h('strong',{},value)));
   const binary = (key,yes,no)=>key===true ? yes : key===false ? no : unknown;
   const mood = v=>v===true?'good':v===false?'bad':'neutral';
@@ -71,10 +85,13 @@ export function diagnosticView(batch, summary, catalog, zh) {
   const ota = batch.otaResult || m.ota;
   const outcomes = {confirmed:t('已转正','Confirmed'),rolled_back:t('已回滚','Rolled back'),rollback_failed:t('回滚失败','Rollback failed')};
   metric(t('最近 OTA 结果','Last OTA result'),Object.hasOwn(outcomes,ota)?outcomes[ota]+(valid(m.otaAt)?' · '+date(m.otaAt*1000):''):unknown,
-    ota==='confirmed'?'good':Object.hasOwn(outcomes,ota)?'bad':'neutral');
+    ota==='confirmed'?'good':Object.hasOwn(outcomes,ota)?'bad':'neutral',signals);
   const crash = findings.find(f=>f.code==='KER_FATAL_SIGNAL');
-  metric(t('崩溃信号','Crash signals'),crash?String(crash.count):t('本批次未检出','None detected in batch'),crash?'bad':'neutral');
-  box.append(grid);
+  metric(t('崩溃信号','Crash signals'),crash?String(crash.count):t('本批次未检出','None detected in batch'),crash?'bad':'neutral',signals);
+  const metrics = h('div',{class:'diag-result'},
+    h('div',{class:'diag-head'},h('strong',{},t('设备指标','Device metrics')),when),
+    health ? grid : h('p',{},t('此批次未采集设备指标。','No measurements in this batch.')));
+  box.append(signals);
   box.append(h('div',{class:'diag-head'},
     h('strong',{},t('故障归并','Grouped faults')+' · '+findings.length),
     h('span',{},'ERROR '+errors+' · WARN '+warnings+' · '+t('诊断已排除 ','Excluded from diagnosis: ')+ignored+t(' 条维护或探针日志',' maintenance / probe events'))));
@@ -89,5 +106,5 @@ export function diagnosticView(batch, summary, catalog, zh) {
       h('span',{},(f.source==='device'?t('设备识别','Device'):t('浏览器初筛','Browser'))+' · '+f.count+t(' 次',' hits')),
       h('span',{},t('首次 ','First ')+date(f.first)),h('span',{},t('最近 ','Last ')+date(f.last))));
   }
-  return box;
+  return {diagnosis:box,metrics};
 }

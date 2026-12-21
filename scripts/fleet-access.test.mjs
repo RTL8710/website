@@ -26,6 +26,11 @@ const index = (id='ops')=>Buffer.from(JSON.stringify({
   schema:'fleet-state/v1',allowlists:{person:[{id}],device:[],code:[]},reports:[],jobs:[]
 }));
 const render = state=>JSON.stringify(viewFleet(state,{}));
+function renderDiagnostics(state) {
+  const ui=uploadFixture(state,{render(){}});
+  if (state.fleet && state.fleetUI?.tab!=='diag') ui.click('远程诊断');
+  return render(state);
+}
 
 test('no permissions verdict or empty success until the index has loaded',async()=>{
   const state=makeState();
@@ -37,14 +42,14 @@ test('no permissions verdict or empty success until the index has loaded',async(
   assert.doesNotMatch(render(state),/DENIED|ALLOWED|一切正常/);
   pending.resolve(index());
   await loading;
-  assert.match(render(state),/ALLOWED/);
+  assert.match(renderDiagnostics(state),/ALLOWED/);
   assert.doesNotMatch(render(state),/DENIED/);
 });
 test('real allowlist mismatch remains read-only',async()=>{
   globalThis.readIndex=async()=>index();
   const state=makeState('another');
   await loadFleetState(state);
-  assert.match(render(state),/DENIED/);
+  assert.match(renderDiagnostics(state),/DENIED/);
   assert.doesNotMatch(render(state),/ALLOWED/);
 });
 test('storage, credentials, network and corrupt data show distinct retry states, never writable',async()=>{
@@ -58,7 +63,7 @@ test('storage, credentials, network and corrupt data show distinct retry states,
     assert.doesNotMatch(view,/ALLOWED|DENIED|一切正常/);
     globalThis.readIndex=async()=>index();
     await loadFleetState(state);
-    assert.match(render(state),/ALLOWED/);
+    assert.match(renderDiagnostics(state),/ALLOWED/);
   }
 });
 test('a late response cannot override a newer refresh or authorize another account',async()=>{
@@ -71,7 +76,7 @@ test('a late response cannot override a newer refresh or authorize another accou
   await loadFleetState(state);
   slow.resolve(index());
   await old;
-  assert.match(render(state),/DENIED/);
+  assert.match(renderDiagnostics(state),/DENIED/);
   state.session={account:'someone-else'};
   assert.doesNotMatch(render(state),/ALLOWED/);
 });
@@ -204,4 +209,99 @@ test('cancel aborts the file transfer and cannot save or close a newer draft',as
   assert.equal(calls,1);
   assert.equal(state.fleetUploadDraft.version,'');
   assert.equal(state.fleet.candidates.length,0);
+});
+
+async function workspaceFixture(account='ops') {
+  const state=makeState(account);
+  state.fleetFaultCatalog=[{code:'A',title_i18n:{zh:'连接异常'}}];
+  const reports=['A','A','A','A','B'].map((code,i)=>({reportId:'r'+i,devices:['robot'],jobId:'j'+i,
+    updatedAt:'2026-12-1'+i+'T12:00:00Z',status:'PENDING',findings:[{code,severity:i===4?'warn':'error',count:1}]}));
+  const jobs=reports.map(r=>({jobId:r.jobId,state:'PENDING'}));
+  const data={...JSON.parse(index()),reports,jobs};
+  globalThis.readIndex=async o=>{o.onETag('"prior"');return Buffer.from(JSON.stringify(data));};
+  const writes=[];
+  globalThis.writeIndex=async o=>{writes.push(JSON.parse(await o.body.text()));return {etag:'"next"'};};
+  await loadFleetState(state);
+  return {state,writes,...uploadFixture(state,{render(){},toast(){}})};
+}
+
+test('task-first navigation groups major findings and retains the filter and expansion across tabs',async()=>{
+  const {state,writes,click,element}=await workspaceFixture();
+  const home=render(state);
+  assert.match(home,/连接异常/);
+  assert.match(home,/4 份报告/);
+  assert.match(home,/仅观察 1/);
+  assert.doesNotMatch(home,/ALLOWED|r0|高级设置/);
+  const stat=element(n=>n?.props?.class==='glass fw-stat fw-review');
+  assert.equal(stat.kids.at(-1).kids[0],'1');
+  stat.props.onclick();
+  click('展开 4');
+  click('远程诊断');
+  assert.match(render(state),/ALLOWED/);
+  click('系统设置');
+  assert.match(render(state),/人员白名单/);
+  click('任务中心');
+  assert.equal(state.fleetUI.filter,'review');
+  assert.match(render(state),/收起/);
+  click('查看详情');
+  assert.match(render(state),/fw-drawer/);
+  click('✕');
+  click('全部驳回');
+  assert.match(render(state),/确认驳回 \(4\)/);
+  click('取消');
+  assert.equal(writes.length,0);
+  await click('批准');
+  assert.equal(writes.length,1);
+  const {reports,jobs}=writes[0];
+  assert.deepEqual(reports.map(r=>r.status),['REJECTED','REJECTED','REJECTED','APPROVED','PENDING']);
+  assert.deepEqual(jobs.map(j=>j.state),['OBSERVE','OBSERVE','OBSERVE','APPROVED','PENDING']);
+  assert.equal(reports[0].approveNote,'合并到 r3');
+  click('升级管理');
+  assert.match(render(state),/上传修复包/);
+});
+
+test('history supports local dates, device, code and status filters, with independent pages',async()=>{
+  const {state,writes,click}=await workspaceFixture();
+  state.fleet.audit=Array.from({length:11},(_,i)=>({action:'entry-'+i}));
+  click('历史记录');
+  state.fleetFilter={code:'A',device:'robot',from:'2026-12-09',to:'2026-12-14',status:'PENDING'};
+  assert.match(render(state),/4 \/ 5/);
+  state.fleetFilter.status='APPROVED';
+  assert.match(render(state),/0 \/ 5/);
+  click('重置');
+  click('审计流水 · 11');
+  assert.match(render(state),/1 \/ 2 · 11/);
+  click('下一页');
+  assert.match(render(state),/2 \/ 2 · 11/);
+  click('全部报告 · 5');
+  assert.match(render(state),/5 \/ 5/);
+  assert.equal(writes.length,0);
+});
+
+test('read-only users cannot approve in the drawer or use package and settings actions',async()=>{
+  const {state,writes,click,element}=await workspaceFixture('reader');
+  state.fleet.reports[4].status='APPROVED';
+  assert.doesNotMatch(render(state),/上传修复包|全部驳回/);
+  click('展开 4');
+  click('查看详情');
+  assert.equal(element(n=>n?.tag==='button' && n.kids.includes('批准')),undefined);
+  click('✕');
+  click('升级管理');
+  assert.doesNotMatch(render(state),/上传修复包/);
+  click('系统设置');
+  assert.doesNotMatch(render(state),/请求分析|加入/);
+  assert.equal(element(n=>n?.tag==='button' && n.kids.includes('自动')).props.disabled,true);
+  assert.equal(writes.length,0);
+});
+
+test('verification exceptions precede groups, show actual evidence and cannot imply a successful installation',async()=>{
+  const {state,click}=await workspaceFixture();
+  state.fleet.reports[4].status='APPROVED';
+  state.fleet.campaigns.push({campaignId:'c',reportId:'r4',state:'ROLLBACK_OR_HOLD',packageVersion:'1.3.2',deviceId:'robot'});
+  state.fleet.verdicts.push({campaignId:'c',source:'ota-verification/v1',outcome:'timeout',summary:'验证超时'});
+  const home=render(state);
+  assert.ok(home.indexOf('验证超时')>=0 && home.indexOf('验证超时')<home.indexOf('连接异常'));
+  click('查看验证');
+  assert.match(render(state),/任务已登记/);
+  assert.doesNotMatch(render(state),/已收到回执|已转正/);
 });
