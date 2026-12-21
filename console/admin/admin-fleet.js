@@ -8,7 +8,8 @@ import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
-import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221f';
+import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
+import { filenameVersion, packageManifest } from './fleet-package.js?v=20261221h';
 import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.js?v=20261221f';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
@@ -487,13 +488,13 @@ function reportModal(r, { close, approve }) {
   );
 }
 
-function modalShell(title, body, footer, close) {
-  return h('div', { class: 'modal-mask', onclick: (ev) => { if (ev.target === ev.currentTarget) close(); } },
+function modalShell(title, body, footer, close, locked = false) {
+  return h('div', { class: 'modal-mask', onclick: (ev) => { if (!locked && ev.target === ev.currentTarget) close(); } },
     h('div', { class: 'glass modal', style: { maxWidth: '520px', textAlign: 'left' } },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
         h('h3', { style: { margin: 0 } }, title),
         h('button', {
-          class: 'gbtn icon btn-sm', style: { marginLeft: 'auto' }, title: label('close', '关闭'), onclick: close,
+          class: 'gbtn icon btn-sm', style: { marginLeft: 'auto' }, title: label('close', '关闭'), onclick: close, disabled:locked,
         }, '✕'),
       ),
       h('div', { style: { marginTop: '12px' } }, ...body),
@@ -659,7 +660,12 @@ export function viewFleet(state, api) {
   };
 
   // 登记候选包：reportId 必须是已批准的报告。返回 true 表示成功。
-  const uploadCandidate = async ({ reportId, version, file }) => {
+  const uploadCandidate = async (reportId, draft) => {
+    const { file, controller } = draft;
+    const version = draft.version.trim();
+    const request = state.fleetRequest;
+    const live = () => !controller.signal.aborted && state.fleetUploadDraft === draft &&
+      currentRequest(state,request) && state.fleet === fleet && !request.stale;
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能登记候选包'), 'err'); return false; }
     const report = allReports.find((r) => r.reportId === reportId);
     if (!report || report.status !== 'APPROVED') {
@@ -670,10 +676,11 @@ export function viewFleet(state, api) {
       api.toast(label('fleetNeedPackage', '请填写候选版本并选择文件'), 'err');
       return false;
     }
-    const creds = await resolvedCreds();
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) throw Error('候选版本格式错误');
     if (/^v[0-9]/i.test(version)) throw Error('请填写固件实际版本号，例如 1.3.2，无需文件名前缀 v');
     if (/_test\.tar\.gz$/i.test(file.name)) throw Error('所选文件是测试报告，请选择固件包');
+    const creds = await resolvedCreds();
+    if (!live()) throw Error('页面已切换，请刷新后重试');
     // A retry of the same version must not replace an in-flight download.
     const key = CAND_PREFIX + version + '/' + crypto.randomUUID() + '-' + file.name;
     await putS3Object(creds, {
@@ -682,9 +689,20 @@ export function viewFleet(state, api) {
       key,
       body: file,
       contentType: 'application/octet-stream',
+      signal: controller.signal,
+      onProgress: pct => {
+        if (!live()) return;
+        draft.progress = Math.max(0,Math.min(100,pct));
+        draft.paint?.();
+      },
     });
-    fleet.candidates = (fleet.candidates || []).filter(c => c.packageVersion !== version || c.reportId !== reportId);
-    fleet.candidates.push({
+    if (!live()) throw Error('页面已切换，请刷新后重试');
+    draft.progress = 100;
+    draft.saving = true;
+    api.render();
+    const next = {...fleet, audit:[...fleet.audit],
+      candidates:fleet.candidates.filter(c => c.packageVersion !== version || c.reportId !== reportId)};
+    next.candidates.push({
       reportId,
       packageVersion: version,
       objectKey: key,
@@ -692,9 +710,10 @@ export function viewFleet(state, api) {
       latestPackage: false,
       builtAt: new Date().toISOString(),
     });
-    fleet.buildRequested = { reportId, version, at: new Date().toISOString(), by: actor };
-    audit(fleet, actor, 'candidate', version, key);
-    await saveFleetState(state);
+    next.buildRequested = { reportId, version, at: new Date().toISOString(), by: actor };
+    audit(next, actor, 'candidate', version, key);
+    await saveFleetState(state,next);
+    Object.assign(fleet,{candidates:next.candidates, audit:next.audit, buildRequested:next.buildRequested});
     api.toast(label('fleetCandidateSaved', '修复包已登记，只作为候选包保存'));
     return true;
   };
@@ -777,20 +796,62 @@ export function viewFleet(state, api) {
     api.render();
   };
 
+  const choosePackage = async (d, file) => {
+    if (!file || d.busy || state.fleetUploadDraft !== d) return;
+    const zh = getLang().startsWith('zh');
+    const reportError = zh ? '请选择固件包，当前文件是测试报告。' : 'Select firmware instead of the test report.';
+    Object.assign(d,{file, version:filenameVersion(file.name), checking:true, verified:false, error:'', progress:0});
+    if (/_test\.(?:tar\.gz|tgz)$/i.test(file.name)) {
+      Object.assign(d,{checking:false, version:'', error:reportError});
+      api.render();
+      return;
+    }
+    api.render();
+    try {
+      const m = await packageManifest(file);
+      if (d.file !== file || state.fleetUploadDraft !== d) return;
+      if (m?.type === 'test_report') {
+        d.error = reportError;
+        d.version = '';
+      } else if (m) {
+        const version = typeof m.version === 'string' ? m.version : '';
+        d.version = version.replace(/^v(?=\d)/i,'');
+        if (version !== d.version) {
+          d.error = zh ? '旧包清单带 v 前缀，设备会拒绝安装。请用新版打包脚本重新打包。' :
+            'Legacy manifest with a v prefix. Rebuild with the updated packaging script.';
+        } else if (!['system','all'].includes(m.type) || m.reboot !== true ||
+            !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) {
+          d.error = zh ? '请选择含有效版本号、需要重启的 system 或 all 固件包。' :
+            'Select a rebootable system or all package with a valid version.';
+        } else d.verified = true;
+      }
+    } catch (_) {
+      if (d.file === file) d.error = zh ? '无法读取固件包，请检查文件是否完整。' : 'Unable to read the firmware archive.';
+    } finally {
+      if (state.fleetUploadDraft === d && d.file === file) {
+        d.checking = false;
+        api.render();
+      }
+    }
+  };
+
   const confirmUpload = async () => {
     const d = state.fleetUploadDraft;
     const m = state.fleetModal;
-    if (!d || !m || d.busy) return;
-    d.busy = true;
+    if (!d || !m || d.busy || d.checking || d.error) return;
+    Object.assign(d,{busy:true,progress:0,saving:false,controller:new AbortController()});
     api.render();
     try {
-      const ok = await uploadCandidate({ reportId: m.reportId, version: String(d.version || '').trim(), file: d.file });
-      if (ok) { state.fleetModal = null; state.fleetUploadDraft = null; }
+      const ok = await uploadCandidate(m.reportId,d);
+      if (ok && state.fleetUploadDraft === d) closeModal();
     } catch (e) {
-      api.toast((e && e.message) || String(e), 'err');
+      if (state.fleetUploadDraft === d) api.toast(e?.message || String(e), 'err');
+    } finally {
+      if (state.fleetUploadDraft === d) {
+        Object.assign(d,{busy:false,saving:false,paint:null});
+        api.render();
+      }
     }
-    if (state.fleetUploadDraft) state.fleetUploadDraft.busy = false;
-    api.render();
   };
 
   const confirmDispatch = async () => {
@@ -866,36 +927,68 @@ export function viewFleet(state, api) {
 
   // ---- 弹窗：上传修复包 ----
   const uploadModal = () => {
-    const d = state.fleetUploadDraft || { version: '', file: null, busy: false };
+    const d = state.fleetUploadDraft;
+    if (!d) return null;
+    const zh = getLang().startsWith('zh');
+    const text = (cn,en) => zh ? cn : en;
+    const input = h('input', {
+      type:'file', hidden:true, accept:'.tar.gz,.tgz,.gz', disabled:d.busy,
+      onchange:e=>choosePackage(d,e.target.files?.[0]),
+    });
+    const cancel = () => {
+      if (d.saving) return;
+      d.controller?.abort();
+      closeModal();
+    };
+    const status = () => d.saving ? text('正在登记候选包','Registering candidate')
+      : d.progress >= 100 ? text('正在等待存储确认','Waiting for storage confirmation')
+      : text('正在上传固件','Uploading firmware');
+    let progress = null;
+    if (d.busy) {
+      const phase = h('span',{class:'ota-xfer-file',role:'status'},status());
+      const pct = h('span',{class:'ota-xfer-pct'},d.progress+'%');
+      const bar = h('i',{style:{width:d.progress+'%'}});
+      const track = h('div',{class:'ota-xfer-track',role:'progressbar',
+        'aria-label':text('固件上传进度','Firmware upload progress'),
+        'aria-valuemin':'0','aria-valuemax':'100','aria-valuenow':String(d.progress)},bar);
+      progress = h('div',{class:'ota-xfer is-busy is-compact',style:{marginTop:'14px'}},
+        h('div',{class:'ota-xfer-head'},phase,pct),track);
+      // Update only the current modal, keeping the log viewer and device sessions intact.
+      d.paint = () => {
+        phase.textContent = status();
+        pct.textContent = bar.style.width = d.progress+'%';
+        track.setAttribute('aria-valuenow',String(d.progress));
+      };
+    }
+    const hint = d.checking ? text('正在读取包内版本…','Reading package version…')
+      : d.verified ? text('已从包内清单读取版本号','Version from package manifest')
+      : d.file ? text('未读取到清单，请核对版本号','Manifest unavailable. Check the version.')
+      : text('选择固件包后自动填写版本号','Select firmware to fill in the version.');
     return modalShell(
       label('fleetUploadPkg', '上传修复包'),
       [
-        h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
+        h('div', { class:'faint', style:{marginBottom:'14px',lineHeight:1.6} },
           label('fleetUploadHint', '对应报告 ') + (state.fleetModal.reportId || '') + label('fleetUploadHint2', '。只保存为候选包，不会推送给正式设备。')),
-        metaText(getLang().startsWith('zh')
-          ? '填写包内版本号（如 1.3.2）。上传成功后使用新候选包，仍需手动下发。'
-          : 'Enter the manifest version (e.g. 1.3.2). Uploading a candidate does not dispatch it.'),
-        field(h('input', {
-          placeholder: label('fleetVersionPh', '版本号，例如 1.2.15-fix1'),
-          value: d.version || '',
-          oninput: (e) => { d.version = e.target.value; },
-        })),
-        h('div', { style: { marginTop: '10px' } },
-          h('input', {
-            type: 'file',
-            onchange: (e) => {
-              d.file = (e.target.files && e.target.files[0]) || null;
-              api.render();
-            },
-          }),
-          d.file ? metaText(' ' + d.file.name) : null),
+        h('div',{style:{display:'flex',gap:'12px',alignItems:'center',marginBottom:'14px'}},
+          input,
+          btn(d.file ? text('重新选择','Change file') : text('选择固件包','Choose firmware'),
+            ()=>input.click(),{disabled:d.busy,style:{flexShrink:'0'}}),
+          d.file ? h('div',{style:{minWidth:0,overflowWrap:'anywhere',fontSize:'13px'}},
+            d.file.name, h('div',{},metaText((d.file.size/1048576).toFixed(1)+' MiB')))
+            : metaText('.tar.gz / .tgz')),
+        h('label',{for:'fleet-package-version',style:{fontSize:'13px'}},text('固件版本','Firmware version')),
+        field(h('input',{id:'fleet-package-version',value:d.version,placeholder:'1.3.2',
+          readonly:d.verified || d.checking, disabled:d.busy || !!d.error,
+          oninput:e=>{d.version=e.target.value;}})),
+        d.error ? h('div',{role:'alert',style:{color:'#f59e0b'}},d.error) : metaText(hint),
+        progress,
       ],
       [
-        btn(label('cancel', '取消'), closeModal),
-        btn(d.busy ? label('fleetUploading', '上传中…') : label('upload', '上传'), confirmUpload,
-          { class: 'gbtn btn-sm primary', disabled: !!d.busy }),
+        btn(label('cancel','取消'),cancel,{disabled:d.saving}),
+        btn(d.busy ? label('fleetUploading','上传中…') : label('upload','上传'),confirmUpload,
+          {class:'gbtn btn-sm primary',disabled:d.busy || d.checking || !!d.error || !d.file}),
       ],
-      closeModal,
+      cancel, d.saving,
     );
   };
 

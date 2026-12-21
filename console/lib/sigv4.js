@@ -137,7 +137,7 @@ export async function sigv4PostBinary(creds, { host, path, service, region, body
 
 // S3 PUT（Identity 临时凭证 + SigV4 header）。body 为 Blob/ArrayBuffer/File。
 // 大文件用 UNSIGNED-PAYLOAD，避免浏览器整包哈希。
-export function putS3Object(creds, { bucket, region, key, body, contentType, onProgress, ifMatch, ifNoneMatch }) {
+export function putS3Object(creds, { bucket, region, key, body, contentType, onProgress, ifMatch, ifNoneMatch, signal }) {
   return new Promise((resolve, reject) => {
     const C = window.CryptoJS;
     if (!C || !creds || !creds.accessKeyId) return reject(new Error('缺少凭证或 CryptoJS'));
@@ -184,6 +184,13 @@ export function putS3Object(creds, { bucket, region, key, body, contentType, onP
       else reject(new Error(`S3 PUT ${xhr.status}: ${(xhr.responseText || '').slice(0, 240)}`));
     };
     xhr.onerror = () => reject(new Error('S3 PUT network error'));
+    if (signal) {
+      if (signal.aborted) return reject(signal.reason);
+      const abort = () => xhr.abort();
+      signal.addEventListener('abort', abort, {once:true});
+      xhr.onabort = () => reject(signal.reason);
+      xhr.onloadend = () => signal.removeEventListener('abort', abort);
+    }
     xhr.send(body);
   });
 }

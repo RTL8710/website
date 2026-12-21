@@ -8,7 +8,7 @@ const mocks = {
   '../lib/auth.js': "export const resolvedCreds=async()=>({accessKeyId:'mock'})",
   '../lib/sigv4.js': 'export const getS3Object=(_,o)=>globalThis.readIndex(o), listS3Objects=(_,o)=>globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=null',
   '../lib/iot-rpc.js': 'export const sendCommand=null',
-  '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids})',
+  '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}})',
   './i18n.js': "export const getLang=()=> 'zh', t=k=>k",
   './admin-diagnostics.js': "export const diagnostics=(_state,_devices,allowed)=>allowed?'ALLOWED':'DENIED'",
 };
@@ -137,4 +137,71 @@ test('replace a staged candidate without dispatching or changing the approved re
   assert.match(render(state),/修复包 1.3.2 已就绪/);
   state.fleet.campaigns.push({reportId:'r1',state:'OTA_TEST'});
   assert.doesNotMatch(render(state),/更换候选包/);
+});
+
+function uploadFixture(state,api) {
+  const find=(node,match)=>match(node) ? node : (node?.kids || []).map(k=>find(k,match)).find(Boolean);
+  const element=match=>find(viewFleet(state,api),match);
+  const click=name=>element(n=>n?.tag==='button' && n.kids.includes(name)).props.onclick();
+  const select=file=>element(n=>n?.props?.type==='file').props.onchange({target:{files:[file]}});
+  return {click,select,element};
+}
+async function startUpload() {
+  const state=makeState();
+  const data={...JSON.parse(index()),reports:[{reportId:'r',status:'APPROVED'}]};
+  globalThis.readIndex=async o=>{o.onETag('"prior"');return Buffer.from(JSON.stringify(data));};
+  await loadFleetState(state);
+  const api={render(){viewFleet(state,api);},toast(){}};
+  const ui=uploadFixture(state,api);
+  ui.click('上传修复包');
+  return {state,...ui};
+}
+test('file selection replaces stale version, reports transfer and registration, and resets on failure',async()=>{
+  const {state,click,select,element}=await startUpload();
+  await select({name:'robot_system_v1.3.2.tar.gz',size:200});
+  const draft=state.fleetUploadDraft;
+  assert.equal(draft.version,'1.3.2');
+  await select({name:'robot_system_v1.3.3-rc1.tar.gz',size:200});
+  assert.equal(draft.version,'1.3.3-rc1');
+  const transfer=Promise.withResolvers(), registration=Promise.withResolvers();
+  let calls=0;
+  globalThis.writeIndex=async o=>{
+    calls++;
+    if (o.onProgress) {
+      o.onProgress(47);
+      return transfer.promise;
+    }
+    return registration.promise;
+  };
+  const request=click('上传');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(element(n=>n?.props?.role==='progressbar').props['aria-valuenow'],'47');
+  await click('上传中…');
+  assert.equal(calls,1);
+  transfer.resolve({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(render(state),/正在登记候选包/);
+  assert.equal(state.fleet.candidates.length,0);
+  registration.reject(Error('S3 PUT 412: stale'));
+  await request;
+  assert.equal(draft.busy,false);
+  assert.equal(state.fleet.candidates.length,0);
+  assert.equal(draft.file.name,'robot_system_v1.3.3-rc1.tar.gz');
+});
+test('cancel aborts the file transfer and cannot save or close a newer draft',async()=>{
+  const {state,click,select}=await startUpload();
+  await select({name:'robot_all_v1.3.2.tar.gz',size:200});
+  const transfer=Promise.withResolvers();
+  let signal,calls=0;
+  globalThis.writeIndex=async o=>{signal=o.signal;calls++;return transfer.promise;};
+  const request=click('上传');
+  await new Promise(resolve=>setImmediate(resolve));
+  click('取消');
+  assert.equal(signal.aborted,true);
+  click('上传修复包');
+  transfer.resolve({});
+  await request;
+  assert.equal(calls,1);
+  assert.equal(state.fleetUploadDraft.version,'');
+  assert.equal(state.fleet.candidates.length,0);
 });
