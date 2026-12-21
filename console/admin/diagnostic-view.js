@@ -1,4 +1,5 @@
 import { h } from '../lib/ui.js';
+import { guidePanel } from './fleet-guides.js?v=20261221m';
 import { isNoise } from './diagnostic-log.js?v=20261221f';
 
 const valid = v => Number.isFinite(v) && v >= 0;
@@ -44,7 +45,7 @@ export function eventView(events, ignored, zh) {
 }
 
 // Health belongs to one batch. Never fill historical gaps with the current device state.
-export function diagnosticView(batch, summary, catalog, zh) {
+export function diagnosticView(batch, summary, catalog, zh, cases=[]) {
   const t = (cn,en)=>zh?cn:en;
   const {errors,warnings,ignored,findings,health} = summary;
   const m = health || {};
@@ -61,6 +62,14 @@ export function diagnosticView(batch, summary, catalog, zh) {
     h('span',{},(health?t('设备采样','Device sample'):t('历史日志初筛','Historical log review'))+' · '+when)));
   if (!health) box.append(h('p',{},t('此批次没有设备指标，仅分析已上传的日志。','This batch has no device measurements. Only log events are evaluated.')));
   if (health) {
+    const kinds = {graceful:t('正常退出路径','Graceful exit'),fatal:t('异常崩溃','Fatal crash'),
+      signal:t('终止信号','Termination signal'),web:t('网页操作','Web operation'),
+      reboot:t('系统重启','System reboot'),guard:t('内存保护','Memory guard'),unknown:t('来源未知','Unknown source')};
+    if (m.restartKind || m.restartAt>0) {
+      const kind = Object.hasOwn(kinds,m.restartKind)?kinds[m.restartKind]:kinds.unknown;
+      const at = Number.isSafeInteger(m.restartAt) && m.restartAt>0 && m.restartAt<=8640000000000;
+      metric(t('最近重启','Last restart'),kind+(at?' · '+date(m.restartAt*1000):''));
+    }
     metric('CPU', valid(m.cpuPercent) ? m.cpuPercent+'%' : unknown);
     metric(t('最高温度','Peak temperature'),valid(m.peakTempC)?m.peakTempC+' °C':unknown);
     metric(t('可用内存 / 总量','Free / total RAM'),valid(m.memoryAvailableMiB)&&valid(m.memoryTotalMiB)?
@@ -104,7 +113,8 @@ export function diagnosticView(batch, summary, catalog, zh) {
     box.append(h('div',{class:'diag-finding'},
       h('div',{},code,h('div',{},names.get(f.code)||'')),
       h('span',{},(f.source==='device'?t('设备识别','Device'):t('浏览器初筛','Browser'))+' · '+f.count+t(' 次',' hits')),
-      h('span',{},t('首次 ','First ')+date(f.first)),h('span',{},t('最近 ','Last ')+date(f.last))));
+      h('span',{},t('首次 ','First ')+date(f.first)),h('span',{},t('最近 ','Last ')+date(f.last))),
+      guidePanel({catalog,code:f.code,zh,cases,version:batch.firmwareVersion,model:batch.model||batch.deviceModel}));
   }
   return {diagnosis:box,metrics};
 }

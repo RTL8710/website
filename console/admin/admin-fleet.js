@@ -1,8 +1,9 @@
+import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 // Fleet index, permissions and actions. The workspace renders one section at a time.
-import { policyPanel } from './fleet-policy.js?v=20261221k';
-import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221k';
+import { policyPanel } from './fleet-policy.js?v=20261221m';
+import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221m';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261221l';
+import { workspace } from './fleet-workspace.js?v=20261221m';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -13,7 +14,7 @@ import { dispatchTest, checkReceipt, pending, recordVerdict, reconcileReceipts }
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221l';
+import { diagnostics } from './admin-diagnostics.js?v=20261221m';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -445,7 +446,7 @@ function section(title, ...kids) {
     ...kids);
 }
 
-function reportModal(r, { close, approve, requestAI, ai }) {
+function reportModal(r, { state, close, approve, requestAI, ai }) {
   const findings = r.findings || [];
   const actions = r.actions || [];
   const proposed = r.proposedCodes || [];
@@ -465,6 +466,9 @@ function reportModal(r, { close, approve, requestAI, ai }) {
     ),
     f.deviceId ? h('div', { class: 'faint', style: Object.assign({ marginTop: '4px' }, MONO) },
       f.deviceId + (f.firmwareVersion ? ' · ' + f.firmwareVersion : '')) : null,
+    guidePanel({catalog:state.fleetFaultCatalog,code:f.code,zh:getLang().startsWith('zh'),
+      cases:state.fleetRequest.cases,version:f.firmwareVersion||Object.keys(r.firmwareVersions||{})[0],
+      model:(state.devices||[]).find(d=>(d.uuid||d.deviceUuid||d.id)===(f.deviceId||r.devices?.[0]))?.modelName}),
     f.excerpt ? h('pre', {
       style: Object.assign({
         margin: '6px 0 0', padding: '8px', borderRadius: '8px', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
@@ -616,16 +620,16 @@ export function viewFleet(state, api) {
     const reason = state.fleetError || (state.fleetRequest && !currentRequest(state,state.fleetRequest) ? 'login' : '');
     const messages = {
       login: zh ? '登录凭证不可用，请重新登录后重试。' : 'Session unavailable. Sign in again.',
-      storage: zh ? '存储服务拒绝读取自升级状态（403），无法核对人员白名单。' : 'Storage denied the index request (403).',
-      timeout: zh ? '读取自升级状态超时，请重试。' : 'Loading the fleet index timed out.',
-      invalid: zh ? '自升级数据格式异常，暂时无法核对权限。' : 'Invalid fleet index. Access cannot be checked.',
-      network: zh ? '自升级状态读取失败，请检查网络后重试。' : 'Could not load the fleet index. Check your connection.',
+      storage: zh ? '存储服务拒绝读取运维状态（403），无法核对人员白名单。' : 'Storage denied the index request (403).',
+      timeout: zh ? '读取运维状态超时，请重试。' : 'Loading the fleet index timed out.',
+      invalid: zh ? '运维数据格式异常，暂时无法核对权限。' : 'Invalid fleet index. Access cannot be checked.',
+      network: zh ? '运维状态读取失败，请检查网络后重试。' : 'Could not load the fleet index. Check your connection.',
     };
     return h('div',{class:'logs-page fleet-page'},
       h('div',{class:'glass logs-hero',role:reason?'alert':'status'},
-        h('div',{},h('h1',{},label('fleetHeroTitle','设备自升级')),
+        h('div',{},h('h1',{},zh?'智能运维':'Device operations'),
           h('div',{class:'logs-hero-sub'},reason ? messages[reason] :
-            (zh?'正在读取自升级状态并核对诊断权限…':'Loading fleet data and checking access…'))),
+            (zh?'正在读取运维状态并核对诊断权限…':'Loading fleet data and checking access…'))),
         reason ? btn(zh?'重新加载':'Retry',api.reload) : null));
   }
   const actor = actorOf(state);
@@ -1116,7 +1120,7 @@ export function viewFleet(state, api) {
   const zh = getLang().startsWith('zh');
   const modeNames = {manual:zh?'手动模式':'Manual',auto:zh?'自动模式':'Automatic',paused:zh?'已暂停下发':'Paused'};
   const hero = h('header',{class:'glass logs-hero fw-hero'},
-    h('div',{class:'fw-controls'},h('h1',{},label('fleetHeroTitle','设备自升级')),
+    h('div',{class:'fw-controls'},h('h1',{},zh?'智能运维':'Device operations'),
       h('span',{class:'fw-badge '+(fleet.mode==='paused'?'fw-issue':'fw-testing')},modeNames[fleet.mode||'manual']),
       canAct ? null : metaText(zh?'只读':'Read-only')),
     btn(label('fleetRefresh','刷新'),api.reload));
@@ -1251,7 +1255,7 @@ export function viewFleet(state, api) {
     h('section',{class:'glass fw-panel'},
       h('div',{class:'fw-between'},h('h3',{},label('fleetModeTitle','运行模式与操作')),modeSeg),
       h('div',{class:'fw-muted'},zh?'任务中心直接读取设备自诊断。AI 仅在报告详情中手动请求，需分析服务接单。':'Tasks use device results. AI requires an explicit request and an available worker.')),
-    policyPanel(fleet.taskPolicy,zh,canAct?saveRules:null),
+    policyPanel(fleet.taskPolicy,zh,canAct?saveRules:null,codeOptions),
     h('div',{class:'fw-settings'},
       allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
         label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
@@ -1268,7 +1272,7 @@ export function viewFleet(state, api) {
   const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
   return h('div', { class: 'logs-page fleet-page' },
-    viewing ? reportModal(viewing, {
+    viewing ? reportModal(viewing, { state,
       close: () => { state.fleetReportView = null; api.render(); },
       ai, requestAI:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused' &&
         (!ai || ai.state==='AI_FAILED') ? ()=>requestAnalysis(viewing) : null,
@@ -1282,6 +1286,7 @@ export function viewFleet(state, api) {
       openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,
       deviceOptions,codeOptions,waiting,observeN,
       scan:()=>{request.scanDone=scanTasks(state,api.render);},scanNote:request.scanning ? (zh?'正在检查新增诊断…':'Checking new diagnoses…') : request.scanNote,
+      guides:()=>knowledgeBase({state,catalog:state.fleetFaultCatalog,zh,cases:request.cases,render:api.render}),
       diagnostics:()=>diagnostics(state,deviceOptions,canAct,id=>deviceIsTest(fleet,id))}),
   );
 }

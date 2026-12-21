@@ -3,13 +3,43 @@ export const modules=['system','crash','mqtt','camera','record','memory','agora'
 const rank={warn:1,error:2,critical:3};
 const day=86400000;
 export const prefix='public/diagnostics/fleet-logs/';
+export const recoveryLimit=500;
+export const validCode=code=>typeof code==='string' && /^[A-Z0-9_]{1,72}$/.test(code) && code!=='HEALTHY';
+const fields={
+  minSeverity:v=>typeof v==='string' && Object.hasOwn(rank,v),
+  minHits:v=>Number.isInteger(v) && v>=1 && v<=1000,
+  cooldownMin:v=>Number.isInteger(v) && v>=0 && v<=43200,
+  recovery:v=>typeof v==='string' && v.length<=recoveryLimit,
+};
+const record=v=>v && typeof v==='object' && !Array.isArray(v);
 export function policy(p) {
   if (p===undefined) return {minSeverity:'error',minHits:1,cooldownMin:30,modules:[...modules]};
-  if (!p || !Object.hasOwn(rank,p.minSeverity) || !Number.isInteger(p.minHits) || p.minHits<1 || p.minHits>1000 ||
-      !Number.isInteger(p.cooldownMin) || p.cooldownMin<0 || p.cooldownMin>43200 ||
+  if (!record(p) || !fields.minSeverity(p.minSeverity) || !fields.minHits(p.minHits) || !fields.cooldownMin(p.cooldownMin) ||
+      ('recovery' in p && !fields.recovery(p.recovery)) ||
       !Array.isArray(p.modules) || !p.modules.length || !p.modules.every(m=>modules.includes(m)))
-    throw Error('请选择至少一个模块，次数为 1–1000，冷却为 0–43200 整分钟。');
-  return {...p,modules:[...new Set(p.modules)]};
+    throw Error('请选择至少一个模块，次数为 1–1000，冷却为 0–43200 整分钟，恢复说明最多 500 字。');
+  const result={...p,modules:[...new Set(p.modules)]};
+  for (const kind of ['moduleRules','codeRules']) {
+    if (!Object.hasOwn(p,kind)) continue;
+    if (!record(p[kind])) throw Error('无效的自定义规则');
+    const overrides={};
+    for (const [key,rule] of Object.entries(p[kind])) {
+      if (!(kind==='moduleRules'?modules.includes(key):validCode(key)) || !record(rule) ||
+          Object.entries(rule).some(([k,v])=>!Object.hasOwn(fields,k) || !fields[k](v)))
+        throw Error('无效的自定义规则 · '+key);
+      if (Object.keys(rule).length) overrides[key]={...rule};
+    }
+    if (Object.keys(overrides).length) result[kind]=overrides;
+    else delete result[kind];
+  }
+  return result;
+}
+
+// Resolve each field independently. A blocked module stays blocked even with a code rule.
+export function effectiveRule(p=policy(),code,module) {
+  const {minSeverity,minHits,cooldownMin,recovery=''}=p;
+  return {minSeverity,minHits,cooldownMin,recovery,
+    ...p.moduleRules?.[module ?? legacyModule(code || '')],...p.codeRules?.[code]};
 }
 
 // Older v1 reports have the same codes, without the module label.
@@ -37,8 +67,8 @@ export function selectRows(rows,ids,scan,now=Date.now(),limit=20) {
   }).sort((a,b)=>Date.parse(a.lastModified)-Date.parse(b.lastModified)||a.key.localeCompare(b.key)).slice(0,limit);
 }
 
-export function intake(fleet,entries,now=Date.now()) {
-  const rule=policy(fleet.taskPolicy);
+export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnored=()=>false) {
+  const settings=policy(fleet.taskPolicy);
   const taskScan=structuredClone(fleet.taskScan || {start:now-day,marks:{},hits:{}});
   const reports=[...fleet.reports], jobs=[...fleet.jobs];
   let created=0, merged=0, unsupported=0;
@@ -50,22 +80,25 @@ export function intake(fleet,entries,now=Date.now()) {
     taskScan.marks['d:'+id]={at,keys:mark?.at===at?[...mark.keys,row.key]:[row.key]};
     if (batch.diagnosis?.version!==1 || !Array.isArray(batch.diagnosis.faults)) { unsupported++; continue; }
     for (const f of batch.diagnosis.faults.slice(0,64)) {
-      if (!f || typeof f.code!=='string' || !/^[A-Z0-9_]{1,72}$/.test(f.code) || f.code==='HEALTHY' ||
+      if (!f || !validCode(f.code) ||
           !Number.isSafeInteger(f.count) || f.count<1 || f.count>1000000 ||
           !Number.isSafeInteger(f.firstSeenAt) || !Number.isSafeInteger(f.updatedAt) ||
           f.firstSeenAt<=0 || f.firstSeenAt>f.updatedAt || f.updatedAt*1000>at+300000) continue;
       const module=f.module ?? legacyModule(f.code);
       const severity=f.severity==='fatal'?'critical':f.severity;
-      if (!rule.modules.includes(module) || !Object.hasOwn(rank,severity) || rank[severity]<rank[rule.minSeverity]) continue;
+      if (!settings.modules.includes(module) || !fields.minSeverity(severity)) continue;
+      const rule=effectiveRule(settings,f.code,module);
+      if (rank[severity]<rank[rule.minSeverity]) continue;
       const key=id+':'+f.code;
       const hit=taskScan.hits[key] ||= {last:0,count:0};
       if (f.updatedAt<=hit.last) continue;
       // Overlapping snapshots do not identify individual events. Count only the proven new endpoint.
       const n=f.firstSeenAt<=hit.last ? 1 : f.count;
       hit.last=f.updatedAt;
+      if (isIgnored(id,f.code,f.updatedAt)) { hit.count=0; continue; }
       const date=new Date(at).toISOString(), lastSeen=new Date(f.updatedAt*1000).toISOString();
       const pos=reports.findIndex(r=>r.source==='device' && r.status==='WAIT_CONFIRM' &&
-        r.devices[0]===id && r.findings[0].code===f.code);
+        r.devices[0]===id && r.findings[0].code===f.code && !isTerminal(r));
       if (pos>=0) {
         const r=reports[pos], prev=r.findings[0];
         const finding={...prev,lastSeen,count:prev.count+n,severity:rank[severity]>rank[prev.severity]?severity:prev.severity};

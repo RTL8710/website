@@ -102,7 +102,7 @@ export function workspace(ctx) {
   }));
   const tabs = choices([
     ['tasks',tr('任务中心','Tasks'),'list-check'],['diag',tr('远程诊断','Diagnostics'),'stethoscope'],
-    ['upgrade',tr('升级管理','Upgrades'),'rocket'],['history',tr('历史记录','History'),'clock-rotate-left'],
+    ['upgrade',tr('升级管理','Upgrades'),'rocket'],['guides',tr('故障知识库','Knowledge base'),'book-medical'],['history',tr('历史记录','History'),'clock-rotate-left'],
     ['settings',tr('系统设置','Settings'),'gear'],
   ],ui.tab,tab=>jump(tab),true);
   const view = r => button(tr('查看详情','Details'),()=>openReport(r));
@@ -240,7 +240,7 @@ export function workspace(ctx) {
           : muted(tr('暂无测试升级。手动下发候选包后，这里会显示验证进度和结果。','Dispatch a candidate to see verification results here.')),
         tests.length ? pages(tests,ui.tests,api.render,timeline) : null));
   }
-  const body = {tasks,diag:diagnostics,upgrade:upgrades,settings,
+  const body = {tasks,guides:ctx.guides,diag:diagnostics,upgrade:upgrades,settings,
     history:()=>historyPanel(ctx,ui,byReport,timeline,view,title)}[ui.tab]();
   return h('div',{class:'fw-stack'},stats,tabs,body);
 }

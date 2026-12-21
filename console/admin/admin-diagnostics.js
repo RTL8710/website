@@ -4,7 +4,7 @@ import { resolvedCreds } from '../lib/auth.js';
 import { sendCommand } from '../lib/iot-rpc.js';
 import { listS3Objects, getS3Object } from '../lib/sigv4.js';
 import { getLang } from './i18n.js';
-import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221i';
+import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221m';
 import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221f';
 
 import { diagnosticLimit, timePicker } from './diagnostic-time.js?v=20261221j';
@@ -147,7 +147,7 @@ export function diagnostics(state, devices, canAct, isTest) {
       const a = h('a',{href:url,download:item.key.split('/').pop().replace(/\.gz$/,'')});
       a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
     }},t('下载 JSON','Download JSON'));
-    const {diagnosis,metrics} = diagnosticView(batch,summary,state.fleetFaultCatalog,zh);
+    const {diagnosis,metrics} = diagnosticView(batch,summary,state.fleetFaultCatalog,zh,state.fleetRequest?.cases);
     const views = [[t('原始日志','Original log'),eventView(batch.events,summary.ignored,zh)],
       [t('自诊断结果','Diagnosis'),diagnosis],[t('设备指标','Device metrics'),metrics]];
     const content = h('div',{class:'fw-log-body'});
