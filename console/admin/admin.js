@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261221b';
+import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261221c';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -216,6 +216,9 @@ function clearAdminPersist() {
   } catch (_) {}
 }
 function clearAdminDataCache() {
+  state.fleet = state.fleetRequest = state.fleetError = null;
+  state.fleetFilter = state.fleetModal = state.fleetReportView = null;
+  state.fleetDraft = state.fleetUploadDraft = state.fleetDispatchDraft = null;
   state.users = state.devices = state.binds = state.packages = state.records = null;
   state.recordsMeta = null;
   state.recordsLite = false;
@@ -710,7 +713,6 @@ function goTab(id) {
   state.tab = id;
   state.q = '';
   state._searchKeep = null;
-  render();
   loadTab(id);
 }
 
@@ -1073,6 +1075,10 @@ async function loadTab(id) {
   ensureDataRegionFresh();
   state.loadingTab = true;
   state._err = '';
+  // Start reading permissions before painting. The user/device directories only enrich selectors.
+  const fleetLoad = id === 'fleet' ? loadFleetState(state, () => {
+    if (state.tab === 'fleet') render();
+  }) : null;
   render();
   try {
     if (id === 'overview') {
@@ -1083,9 +1089,19 @@ async function loadTab(id) {
     else if (id === 'records') { await ensure('devices'); await ensure('records'); }
     else if (id === 'ota') { await ensure('devices'); await ensure('packages'); }
     else if (id === 'fleet') {
-      try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
-      try { await ensure('devices'); } catch (_) { if (!state.devices) state.devices = []; }
-      await loadFleetState(state);
+      const request = state.fleetRequest;
+      const enrich = async (key, fetchList) => {
+        if (state[key]) return;
+        try {
+          const rows = await fetchList();
+          if (request !== state.fleetRequest || !state.session) return;
+          state[key] = rows;
+          if (state.tab === 'fleet' && state.fleet) render();
+        } catch (_) { /* The index can supply device IDs even without the directory. */ }
+      };
+      void enrich('users',listAllUsers);
+      void enrich('devices',listAllDevices);
+      await fleetLoad;
     } else if (id === 'logs') {
       try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
       await ensure('diagLogs');
@@ -7135,7 +7151,7 @@ function render() {
   else if (state.tab === 'pay') body = viewPay();
   else if (state.tab === 'records') body = viewRecords();
   else if (state.tab === 'logs') body = viewLogs();
-  else if (state.tab === 'fleet') body = viewFleet(state, { toast, render });
+  else if (state.tab === 'fleet') body = viewFleet(state, { toast, render, reload: () => loadTab('fleet') });
   else if (state.tab === 'cloudsub' || state.tab === 'agora' || state.tab === 'aws') body = viewCloudSub();
   else body = viewOta();
   shell(body);
@@ -7160,6 +7176,7 @@ async function enterAdmin(session, fresh) {
     return;
   }
   state.session = session;
+  state.tab = 'overview';
   persistAdminSession(session);
   if (fresh) clearAdminDataCache();
   else hydrateAdminSnap();
@@ -7345,6 +7362,10 @@ function viewLogin(preErr) {
   persistAdminSession(session);
   const already = state.tab === 'overview' && (state.users || state.devices || state.packages || state.loadingTab);
   state.session = session;
+  if (state.tab === 'fleet' && paint && (paint.account !== session.account || state.fleetError === 'login')) {
+    await loadTab('fleet');
+    return;
+  }
   if (!already && !paint) {
     hydrateAdminSnap();
     state.dataRegion = getRegion();

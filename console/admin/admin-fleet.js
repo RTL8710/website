@@ -11,7 +11,7 @@ import { resolvedCreds } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object } from '../lib/sigv4.js';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
-import { t } from './i18n.js';
+import { t, getLang } from './i18n.js';
 import { diagnostics } from './admin-diagnostics.js?v=20261221b';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
@@ -56,42 +56,73 @@ function deviceIsTest(fleet, deviceId) {
   );
 }
 
-async function readJsonObject(creds, key) {
-  const buf = await getS3Object(creds, { bucket: S3_BUCKET, region: COGNITO.region, key });
-  const text = new TextDecoder().decode(buf);
-  return JSON.parse(text);
+// A missing in-memory index is not an empty allowlist. Keep the page unavailable
+// until the current account/region has a result, even during concurrent refreshes.
+function currentRequest(state, request) {
+  return request && request === state.fleetRequest && state.session &&
+    request.actor === actorOf(state) && request.bucket === S3_BUCKET && request.region === COGNITO.region;
 }
 
-export async function loadFleetState(state) {
-  const creds = await resolvedCreds();
-  if (!creds || !creds.accessKeyId) throw new Error('无临时凭证，请重新登录');
-  let fleet = emptyFleet();
-  state.fleetReadFailed = false;
-  try {
-    fleet = Object.assign(emptyFleet(), await readJsonObject(creds, INDEX_KEY));
-  } catch (err) {
-    // Never turn raw log objects into writable fleet jobs or scan every device.
-    state.fleetReadFailed = !/S3 GET 404/.test(String(err.message));
-  }
-  state.fleet = fleet;
-  state.fleetFilter = state.fleetFilter || { device: '', code: '', q: '' };
-  if (!state.fleetFaultCatalog) {
+export async function loadFleetState(state, onCatalogReady) {
+  const request = { actor: actorOf(state), bucket: S3_BUCKET, region: COGNITO.region };
+  state.fleetRequest = request;
+  state.fleet = null;
+  state.fleetError = null;
+  let timer;
+  async function readIndex() {
+    const creds = await resolvedCreds();
+    if (!creds?.accessKeyId) throw new Error('no-credentials');
+    if (!currentRequest(state,request)) return;
+    let buf;
     try {
-      const res = await fetch(new URL('../device/fault-catalog.json', import.meta.url), { cache: 'no-cache' });
-      if (res.ok) {
-        const data = await res.json();
-        state.fleetFaultCatalog = Array.isArray(data && data.faults) ? data.faults : [];
-      }
-    } catch (_) {
-      state.fleetFaultCatalog = [];
+      buf = await getS3Object(creds, { bucket: request.bucket, region: request.region, key: INDEX_KEY });
+    } catch (err) {
+      // Preserve the existing initialization policy for a new region only.
+      if (/^S3 GET 404:/.test(err.message) && !/NoSuchBucket/.test(err.message)) return emptyFleet();
+      throw err;
     }
+    const data = JSON.parse(new TextDecoder().decode(buf));
+    if (data?.schema !== 'fleet-state/v1' || !Array.isArray(data.allowlists?.person) ||
+        !Array.isArray(data.reports) || !Array.isArray(data.jobs)) throw new Error('invalid-index');
+    return Object.assign(emptyFleet(),data);
   }
-  return fleet;
+  try {
+    const timeout = new Promise((_,reject)=>{
+      timer = setTimeout(()=>reject(new Error('timeout')),15000);
+    });
+    const fleet = await Promise.race([readIndex(),timeout]);
+    if (!currentRequest(state,request)) return;
+    state.fleet = fleet;
+    state.fleetFilter ||= { device: '', code: '', q: '' };
+  } catch (err) {
+    if (!currentRequest(state,request)) return;
+    const msg = String(err?.message || '');
+    state.fleetError = err instanceof SyntaxError || msg === 'invalid-index' ? 'invalid'
+      : msg === 'timeout' ? 'timeout'
+      : /未登录|no-credentials|NotAuthorized|ExpiredToken|token expired/i.test(msg) ? 'login'
+      : /^S3 GET 403:/.test(msg) ? 'storage' : 'network';
+    return;
+  } finally { clearTimeout(timer); }
+  if (!state.fleetFaultCatalog?.length) {
+    // Optional fault labels must not hold the permissions screen open.
+    fetch(new URL('../device/fault-catalog.json', import.meta.url), { cache: 'no-cache' })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (currentRequest(state,request) && Array.isArray(data?.faults)) {
+          state.fleetFaultCatalog = data.faults;
+          onCatalogReady?.();
+        }
+      }).catch(() => {});
+  }
+  return state.fleet;
 }
 
 async function saveFleetState(state) {
-  if (state.fleetReadFailed) throw new Error('Fleet state unavailable');
+  const request = state.fleetRequest;
+  const fleet = state.fleet;
+  if (!fleet || !currentRequest(state,request)) throw new Error('Fleet state unavailable');
   const creds = await resolvedCreds();
+  if (fleet !== state.fleet || !currentRequest(state,request)) throw new Error('Fleet state changed');
   const body = new Blob([JSON.stringify(state.fleet, null, 2)], { type: 'application/json' });
   await putS3Object(creds, {
     bucket: S3_BUCKET,
@@ -420,9 +451,26 @@ const ACTIVE_KEYS = ['review', 'ready', 'need_pkg', 'testing', 'waiting'];
 const ORDER = { review: 0, ready: 1, need_pkg: 2, testing: 3, waiting: 4 };
 
 export function viewFleet(state, api) {
-  const fleet = state.fleet || emptyFleet();
+  const fleet = state.fleet;
+  if (!fleet || !currentRequest(state,state.fleetRequest)) {
+    const zh = getLang().startsWith('zh');
+    const reason = state.fleetError || (state.fleetRequest && !currentRequest(state,state.fleetRequest) ? 'login' : '');
+    const messages = {
+      login: zh ? '登录凭证不可用，请重新登录后重试。' : 'Session unavailable. Sign in again.',
+      storage: zh ? '存储服务拒绝读取自升级状态（403），无法核对人员白名单。' : 'Storage denied the index request (403).',
+      timeout: zh ? '读取自升级状态超时，请重试。' : 'Loading the fleet index timed out.',
+      invalid: zh ? '自升级数据格式异常，暂时无法核对权限。' : 'Invalid fleet index. Access cannot be checked.',
+      network: zh ? '自升级状态读取失败，请检查网络后重试。' : 'Could not load the fleet index. Check your connection.',
+    };
+    return h('div',{class:'logs-page fleet-page'},
+      h('div',{class:'glass logs-hero',role:reason?'alert':'status'},
+        h('div',{},h('h1',{},label('fleetHeroTitle','设备自升级')),
+          h('div',{class:'logs-hero-sub'},reason ? messages[reason] :
+            (zh?'正在读取自升级状态并核对诊断权限…':'Loading fleet data and checking access…'))),
+        reason ? btn(zh?'重新加载':'Retry',api.reload) : null));
+  }
   const actor = actorOf(state);
-  const canAct = !state.fleetReadFailed && personCanAct(fleet, actor);
+  const canAct = personCanAct(fleet, actor);
   const filter = state.fleetFilter || { device: '', code: '', q: '' };
   const jobs = fleet.jobs || [];
   const waiting = jobs.filter((j) => j.state === 'WAITING_BRAIN').length;
@@ -812,10 +860,7 @@ export function viewFleet(state, api) {
       ),
     ),
     h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'flex-end' } },
-      btn(label('fleetRefresh', '刷新'), async () => {
-        try { await loadFleetState(state); } catch (e) { api.toast((e && e.message) || String(e), 'err'); }
-        api.render();
-      }),
+      btn(label('fleetRefresh', '刷新'), api.reload),
     ),
   );
 
@@ -1147,7 +1192,7 @@ export function viewFleet(state, api) {
     }) : null,
     modal,
     hero,
-    diagnostics(state, deviceOptions, canAct && !!state.fleet && !state.fleetReadFailed, id => deviceIsTest(fleet, id)),
+    diagnostics(state, deviceOptions, canAct, id => deviceIsTest(fleet, id)),
     todoBar,
     todoList,
     advanced,
