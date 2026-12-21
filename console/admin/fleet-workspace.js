@@ -52,7 +52,7 @@ function taskTypes() {
 
 export function workspace(ctx) {
   const {state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
-    openReport,openUpload,openDispatch,approveGroup,rejectReports,approve,settings,diagnostics} = ctx;
+    openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,diagnostics} = ctx;
   const ui = state.fleetUI ||= {tab:'tasks',filter:'all',history:'reports',expanded:new Set(),tasks:{},packages:{},tests:{}};
   const types = taskTypes();
   const titles = new Map(ctx.codeOptions.map(o=>[o.value,o.title]));
@@ -71,7 +71,7 @@ export function workspace(ctx) {
   const independent = fleet.standaloneCandidates.filter(c=>c.standalone===true && !c.reportId &&
     c.channel==='candidate' && c.latestPackage===false && c.objectKey);
   for (const pkg of independent) {
-    if (!tests.some(c=>c.objectKey===pkg.objectKey)) items.push({key:'ready',pkg});
+    if (!pkg.archivedAt && !tests.some(c=>c.objectKey===pkg.objectKey)) items.push({key:'ready',pkg});
   }
   // Also surface independent verification tasks without a corresponding report.
   for (const test of tests) {
@@ -79,6 +79,7 @@ export function workspace(ctx) {
     if (activeTest(test) || test.state==='ROLLBACK_OR_HOLD')
       items.push({key:activeTest(test)?'testing':'issue',test});
   }
+  const archived=[...stageMap.values()].filter(s=>s.key==='archived').length + independent.filter(p=>p.archivedAt).length;
   const order = ['issue','review','ready','need_pkg','testing'];
   items.sort((a,b)=>order.indexOf(a.key)-order.indexOf(b.key));
   const jump = (tab,filter) => {
@@ -108,7 +109,9 @@ export function workspace(ctx) {
   function packageActions(r) {
     if (!canAct || !r) return null;
     const key = stageMap.get(r.reportId)?.key;
+    if (key==='archived') return button(tr('恢复待下发','Restore to ready'),()=>manageReady(latest.get(r.reportId),true));
     if (key==='ready') return actions(
+      button(tr('移出待下发','Remove from queue'),()=>manageReady(latest.get(r.reportId))),
       button(tr('更换候选包','Replace candidate'),()=>openUpload(r)),
       button(tr('下发到测试机','Send to test device'),()=>openDispatch(r,latest.get(r.reportId)),'primary',fleet.mode==='paused'));
     if (key==='need_pkg' || key==='issue') return button(tr('上传修复包','Upload fix'),()=>openUpload(r),'primary');
@@ -116,9 +119,11 @@ export function workspace(ctx) {
   }
   function standaloneActions(pkg) {
     if (!canAct) return null;
-    const running=tests.some(c=>c.objectKey===pkg.objectKey && activeTest(c));
-    return running ? badge(tr('验证中','Verifying'),'testing')
-      : button(tr('下发到测试机','Send to test device'),()=>openDispatch(null,pkg),'primary',fleet.mode==='paused');
+    const prior=tests.filter(c=>c.objectKey===pkg.objectKey);
+    if (prior.some(activeTest)) return badge(tr('验证中','Verifying'),'testing');
+    if (pkg.archivedAt) return button(tr('恢复待下发','Restore to ready'),()=>manageReady(pkg,true));
+    return actions(!prior.length ? button(tr('移出待下发','Remove from queue'),()=>manageReady(pkg)) : null,
+      button(tr('下发到测试机','Send to test device'),()=>openDispatch(null,pkg),'primary',fleet.mode==='paused'));
   }
   function taskRow({key,r,group:g,test,pkg}) {
     if (pkg) return h('div',{class:'fw-item'},h('div',{class:'fw-row'},
@@ -177,6 +182,7 @@ export function workspace(ctx) {
           ctx.scanNote || tr('打开或刷新时检查设备诊断，首次检查最近 24 小时。','Checks diagnoses on entry and refresh. First scan covers 24h.'))),
       pages(list,ui.tasks,api.render,taskRow),
       h('div',{class:'fw-foot'},muted(tr('AI 请求排队 ','Queued AI requests ')+ctx.waiting+'  ·  '+tr('仅观察 ','Observation ')+ctx.observeN),
+        archived ? button(tr('已移出 ','Archived ')+archived+tr(' · 查看或恢复',' · View or restore'),()=>jump('upgrade')) : null,
         previous ? button(tr('最近转正 · ','Latest confirmed · ')+devName(previous.deviceId)+' · '+previous.packageVersion,()=>showTest(previous)) : null));
   }
 
@@ -223,12 +229,14 @@ export function workspace(ctx) {
           const code = primaryFinding(r,false)?.code;
           return h('div',{class:'fw-item'},h('div',{class:'fw-between'},
             controls(h('strong',{},c.packageVersion||tr('待上传','Upload needed')),
-              muted(code || title(code)),muted(fmtTime(c.builtAt))),
+              muted(code || title(code)),muted(fmtTime(c.builtAt)),
+              current && stageMap.get(c.reportId)?.key==='archived'
+                ? badge(tr(stageMap.get(c.reportId).label,stageMap.get(c.reportId).label==='手动移出'?'Removed':'Newer release confirmed'),'observe') : null),
             actions(r?view(r):null,current?packageActions(r):null)),
             c.packageVersion ? raw(c) : null);
         })),
       h('section',{class:'glass fw-panel'},h('h3',{},tr('测试升级','Test upgrades')),
-        tests.length ? muted(tr('本页打开时自动核查回执。固件转正后，原故障仍需观察。','Receipts are checked here. Confirmation does not resolve the original fault.'))
+        tests.length ? muted(tr('管理台自动核查升级回执。固件转正后，原故障仍需观察。','The console automatically checks receipts. Confirmation does not resolve the original fault.'))
           : muted(tr('暂无测试升级。手动下发候选包后，这里会显示验证进度和结果。','Dispatch a candidate to see verification results here.')),
         tests.length ? pages(tests,ui.tests,api.render,timeline) : null));
   }

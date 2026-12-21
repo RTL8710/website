@@ -126,3 +126,33 @@ export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,re
   }
   return true;
 }
+
+// Share this compare-and-swap path with the S3 receipt handler. A retry replays
+// only verified evidence for the same test, never the old index or an OTA RPC.
+export async function reconcileReceipts(snapshot, results, {actor, read, write, allowed}) {
+  for (let attempt=0; ; attempt++) {
+    const {fleet,etag}=snapshot;
+    if (!etag || !allowed(fleet)) throw Error('Missing index version or permission');
+    const next={...fleet,campaigns:fleet.campaigns.map(c=>({...c})),
+      verdicts:[...(fleet.verdicts || [])],audit:[...(fleet.audit || [])]};
+    const before=next.verdicts.length;
+    for (const {campaign,verdict} of results) {
+      const c=next.campaigns.find(item=>item.campaignId===campaign.campaignId);
+      if (!c || !pending(c)) continue;
+      if (['uuid','deviceId','createdAt','verifyUntil','packageVersion','objectKey'].some(k=>c[k]!==campaign[k]))
+        throw Error('Campaign binding changed');
+      if (recordVerdict(next,c,verdict))
+        next.audit.push({actor,action:'ota-verification',target:c.campaignId,detail:verdict.outcome,at:new Date().toISOString()});
+    }
+    if (next.verdicts.length===before) return {...snapshot,written:false};
+    try {
+      const saved=await write(next,etag);
+      return {fleet:next,etag:saved,written:true};
+    } catch (err) {
+      if (attempt>=2 || !([409,412].includes(err?.$metadata?.httpStatusCode) ||
+          /^S3 PUT (409|412):/.test(err.message))) throw err;
+      snapshot=await read();
+      if (snapshot.etag===etag) throw err;
+    }
+  }
+}

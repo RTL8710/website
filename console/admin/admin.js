@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet } from './admin-fleet.js?v=20261221k';
+import { loadFleetState, viewFleet, watchTests } from './admin-fleet.js?v=20261221l';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -1076,6 +1076,13 @@ async function refreshOverviewSecondary() {
   persistAdminSnap();
   if (state.tab === 'overview' || state.tab === 'logs') render();
 }
+
+function resumeVerification() {
+  if (!document.hidden && state.fleetRequest) watchTests(state,render);
+}
+window.addEventListener('online',resumeVerification);
+window.addEventListener('pageshow',resumeVerification);
+document.addEventListener('visibilitychange',resumeVerification);
 
 async function loadTab(id) {
   ensureDataRegionFresh();

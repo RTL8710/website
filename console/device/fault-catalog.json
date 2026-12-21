@@ -888,7 +888,7 @@
         "zh": "采集通路内核/驱动错误（VI 超时、GMSL、tegra-vi）。"
       },
       "detect": {
-        "logRegex": "tegra-vi|nvhost|GMSL|VI.*timeout|sensor.*error",
+        "logRegex": "tegra-vi|nvhost|GMSL|\\bVI[0-9]*\\b.*timeout|sensor.*error",
         "healthCounter": "cameraDriver"
       },
       "evidence": [
@@ -1826,7 +1826,7 @@
         "zh": "dmesg 出现 tegra-vi/nvhost 采集超时或 sensor error。"
       },
       "detect": {
-        "logRegex": "tegra-vi|nvhost|VI.*timeout|sensor.*error",
+        "logRegex": "tegra-vi|nvhost|\\bVI[0-9]*\\b.*timeout|sensor.*error",
         "healthCounter": "ker_vi_timeout"
       },
       "evidence": [
@@ -3542,7 +3542,7 @@
         "zh": "repair 次数超限 → _exit(1) 交看门狗重启。"
       },
       "detect": {
-        "logRegex": "DB repair failed|RepairDB failed|All attempts to open record DB failed|_exit",
+        "logRegex": "DB repair failed|RepairDB failed|All attempts to open record DB failed",
         "healthCounter": "idx_db_repair_fail"
       },
       "evidence": [
@@ -6311,7 +6311,7 @@
         "zh": "写索引 waitForDB(3000) 超时，本次写丢弃。"
       },
       "detect": {
-        "logRegex": "waitForDB|DB not initialized",
+        "logRegex": "waitForDB.*(timeout|timed out|超时)|DB init timeout",
         "healthCounter": "idx_wait_timeout"
       },
       "evidence": [

@@ -2,18 +2,18 @@
 import { policyPanel } from './fleet-policy.js?v=20261221k';
 import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221k';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261221k';
+import { workspace } from './fleet-workspace.js?v=20261221l';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
 import { filenameVersion, packageManifest } from './fleet-package.js?v=20261221h';
-import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.js?v=20261221f';
+import { dispatchTest, checkReceipt, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261221l';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221k';
+import { diagnostics } from './admin-diagnostics.js?v=20261221l';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -62,11 +62,20 @@ function deviceIsTest(fleet, deviceId) {
 // until the current account/region has a result, even during concurrent refreshes.
 function currentRequest(state, request) {
   return request && request === state.fleetRequest && state.session &&
-    request.actor === actorOf(state) && request.bucket === S3_BUCKET && request.region === COGNITO.region;
+    request.session === state.session && request.actor === actorOf(state) && request.bucket === S3_BUCKET && request.region === COGNITO.region;
+}
+
+function decodeIndex(buf) {
+  const data = JSON.parse(new TextDecoder().decode(buf));
+  if (data?.schema !== 'fleet-state/v1' || !Array.isArray(data.allowlists?.person) ||
+    !Array.isArray(data.reports) || !Array.isArray(data.jobs) ||
+    ['campaigns','verdicts','audit'].some(k=>data[k]!==undefined && !Array.isArray(data[k])) ||
+    (data.standaloneCandidates !== undefined && !Array.isArray(data.standaloneCandidates))) throw new Error('invalid-index');
+  return Object.assign(emptyFleet(),data);
 }
 
 export async function loadFleetState(state, onCatalogReady) {
-  const request = { actor: actorOf(state), bucket: S3_BUCKET, region: COGNITO.region };
+  const request = { session:state.session, actor: actorOf(state), bucket: S3_BUCKET, region: COGNITO.region };
   clearTimeout(state.fleetRequest?.otaTimer);
   state.fleetRequest = request;
   state.fleet = null;
@@ -88,11 +97,7 @@ export async function loadFleetState(state, onCatalogReady) {
       }
       throw err;
     }
-    const data = JSON.parse(new TextDecoder().decode(buf));
-    if (data?.schema !== 'fleet-state/v1' || !Array.isArray(data.allowlists?.person) ||
-        !Array.isArray(data.reports) || !Array.isArray(data.jobs) ||
-        (data.standaloneCandidates !== undefined && !Array.isArray(data.standaloneCandidates))) throw new Error('invalid-index');
-    return Object.assign(emptyFleet(),data);
+    return decodeIndex(buf);
   }
   try {
     const timeout = new Promise((_,reject)=>{
@@ -123,7 +128,7 @@ export async function loadFleetState(state, onCatalogReady) {
       }).catch(() => {});
   }
   watchTests(state,onCatalogReady);
-  request.scanDone=scanTasks(state,onCatalogReady);
+  request.scanDone=request.otaDone ? request.otaDone.then(()=>currentRequest(state,request) && scanTasks(state,onCatalogReady)) : scanTasks(state,onCatalogReady);
   return state.fleet;
 }
 
@@ -234,12 +239,12 @@ async function saveFleetState(state, snapshot = state.fleet) {
   } finally { request.saving = false; }
 }
 
-// Only poll while this page is active and there are bound, pending test campaigns.
+// Poll only bound pending tests for the same login, even when viewing another section.
 // On re-entry read the receipt before checking the deadline, even after a long absence.
-function watchTests(state,render) {
+export function watchTests(state,render) {
   const request = state.fleetRequest, fleet = state.fleet;
   const live = () => currentRequest(state,request) && state.fleet === fleet &&
-    state.tab === 'fleet' && !request.stale && personCanAct(fleet,request.actor);
+    fleet && !request.stale && personCanAct(fleet,request.actor);
   if (!live() || request.checking || !fleet.campaigns.some(pending)) return;
   // A persistent storage or format error must not keep a tab polling forever.
   const withinWindow = () => fleet.campaigns.some(c=>pending(c) &&
@@ -249,9 +254,9 @@ function watchTests(state,render) {
     if (live() && fleet.campaigns.some(pending) && (!request.warning || withinWindow()))
       request.otaTimer = setTimeout(()=>watchTests(state,render),30000);
   };
-  if (document.hidden || request.saving || state.fleetModal) return schedule();
+  if (request.scanning || request.saving || state.fleetModal) return schedule();
   request.checking = true;
-  (async()=>{
+  request.otaDone = (async()=>{
     let changed = false, warning = '';
     const results = [];
     try {
@@ -264,31 +269,42 @@ function watchTests(state,render) {
             opts=>listS3Objects(creds,{bucket,region,...opts}),
             key=>getS3Object(creds,{bucket,region,key}));
           if (!live() || state.fleetModal || request.saving) break;
-          if (v) results.push(v);
+          if (v) results.push({campaign:{...c},verdict:v});
         } catch (_) { warning = '回执读取或校验失败，请检查存储权限、网络和设备时间。'; }
       }
       if (results.length && live() && !request.saving && !state.fleetModal) {
-        // Keep provisional verdicts out of the live UI if an approval raced the read.
-        const next = {...fleet, campaigns:fleet.campaigns.map(c=>({...c})),
-          verdicts:[...fleet.verdicts], audit:[...fleet.audit]};
-        for (const v of results) {
-          const c = next.campaigns.find(x=>x.campaignId === v.campaignId);
-          if (c && recordVerdict(next,c,v)) {
-            audit(next,request.actor,'ota-verification',c.campaignId,v.outcome);
-            changed = true;
-          }
-        }
-        if (changed) {
-          await saveFleetState(state,next);
-          Object.assign(fleet,{campaigns:next.campaigns,verdicts:next.verdicts,audit:next.audit});
-        }
+        if (request.scanning) return;
+        request.saving=true;
+        try {
+          const saved=await reconcileReceipts({fleet,etag:request.etag},results,{
+            actor:request.actor,
+            allowed:f=>live() && !state.fleetModal && personCanAct(f,request.actor),
+            read:async()=>{
+              let etag;
+              const buf=await getS3Object(creds,{bucket,region,key:INDEX_KEY,onETag:v=>{etag=v;}});
+              return {fleet:decodeIndex(buf),etag};
+            },
+            write:async(next,ifMatch)=>{
+              const res=await putS3Object(creds,{bucket,region,key:INDEX_KEY,ifMatch,
+                body:new Blob([JSON.stringify(next,null,2)],{type:'application/json'}),contentType:'application/json'});
+              return res.etag;
+            }
+          });
+          if (!live()) return;
+          Object.assign(fleet,saved.fleet);
+          request.etag=saved.etag;
+          changed=true;
+        } catch (err) {
+          if (/^S3 PUT (409|412):/.test(err.message)) request.stale=true;
+          throw err;
+        } finally { request.saving=false; }
       }
     } catch (_) { warning = '无法同步验证结果，请刷新重试。'; }
     finally {
       request.checking = false;
       if (currentRequest(state,request) && (changed || (request.warning || '') !== warning)) {
         request.warning = warning;
-        render?.();
+        if (state.tab==='fleet' && !state.fleetModal) render?.();
       }
       schedule();
     }
@@ -540,6 +556,31 @@ function modalShell(title, body, footer, close, locked = false) {
   );
 }
 
+// Derive supersession from confirmed device evidence. Never discard the report,
+// infer a manual reboot from a crash, or resolve a fault because a build installed.
+function newerRelease(current, candidate) {
+  const release=/^\d{1,8}\.\d{1,8}\.\d{1,8}$/;
+  if (!release.test(current) || !release.test(candidate)) return false;
+  const a=current.split('.').map(Number), b=candidate.split('.').map(Number);
+  const i=a.findIndex((v,i)=>v!==b[i]);
+  return i>=0 && a[i]>b[i];
+}
+function superseded(fleet,report,pkg) {
+  if (!Array.isArray(report.devices) || !report.devices.length) return false;
+  const after=Math.max(Date.parse(pkg.builtAt),Date.parse(report.updatedAt),
+    pkg.restoredAt ? Date.parse(pkg.restoredAt) : 0);
+  return report.devices.every(id=>{
+    if (!id) return false;
+    const last=fleet.campaigns.filter(c=>c.uuid===id)
+      .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0];
+    if (last?.verificationVersion!==1 || last.state!=='SUMMARY') return false;
+    const verdict=fleet.verdicts.find(v=>v.campaignId===last.campaignId);
+    return verdict?.source==='ota-verification/v1' && verdict.outcome==='confirmed' &&
+      verdict.resultAt*1000>after && verdict.firmwareVersion===last.packageVersion &&
+      newerRelease(verdict.firmwareVersion,pkg.packageVersion);
+  });
+}
+
 // 任务和历史记录共用同一阶段，只有新候选包可以下发。
 function stageOf(fleet, r) {
   const candidates = fleet.candidates || [];
@@ -556,6 +597,8 @@ function stageOf(fleet, r) {
   if (r.status !== 'APPROVED') return majorFindings(r).length
     ? {key:'review',label:'待审批'} : {key:'observe',label:'仅观察'};
   if (running) return {key:'testing',label:'验证中',test:running};
+  if (newCand && cand.archivedAt) return {key:'archived',label:'手动移出'};
+  if (newCand && superseded(fleet,r,cand)) return {key:'archived',label:'新版已转正'};
   if (newCand) return {key:'ready',label:'待下发'};
   if (verdict?.source === 'ota-verification/v1' && verdict.outcome !== 'confirmed')
     return {key:'issue',label:'升级待核查',test:lastC};
@@ -766,7 +809,8 @@ export function viewFleet(state, api) {
     const authorized = standalone
       ? !reportId && cand?.standalone===true && !cand.reportId && cand.channel==='candidate' && cand.latestPackage===false
       : reportId && cand?.reportId===reportId && allReports.some(r=>r.reportId===reportId && r.status==='APPROVED');
-    if (!authorized || !cand?.objectKey?.startsWith(CAND_PREFIX + version + '/') || cand.latestPackage)
+    if (!authorized || cand?.archivedAt || (!standalone && stageMap.get(reportId)?.key!=='ready') ||
+        !cand?.objectKey?.startsWith(CAND_PREFIX + version + '/') || cand.latestPackage)
       throw Error('请核对候选包来源和审批状态');
     const dev = (state.devices || []).find((d) => d.id === deviceId || d.uuid === deviceId || d.deviceUuid === deviceId);
     const uuid = (dev && (dev.uuid || dev.deviceUuid)) || deviceId;
@@ -831,6 +875,54 @@ export function viewFleet(state, api) {
   const openReport = (r) => { state.fleetReportView = r.reportId; api.render(); };
   const viewing = state.fleetReportView ? allReports.find((r) => r.reportId === state.fleetReportView) : null;
   const closeModal = () => { state.fleetModal = null; state.fleetUploadDraft = null; state.fleetDispatchDraft = null; api.render(); };
+
+  const changeReady = async (pkg, restore=false) => {
+    const field=pkg.standalone ? 'standaloneCandidates' : 'candidates';
+    const request=state.fleetRequest;
+    const invalid=()=>{
+      if (state.fleetModal?.pkg===pkg) closeModal();
+      api.toast(zh?'任务已变化或正在保存，请刷新后重试':'Task changed or busy. Refresh and retry.','err');
+    };
+    if (!canAct || !currentRequest(state,request) || state.fleet!==fleet || request.saving ||
+        !fleet[field].includes(pkg) || !pkg.objectKey) return invalid();
+    if (pkg.standalone) {
+      if (Boolean(pkg.archivedAt)!==restore || campaigns.some(c=>c.objectKey===pkg.objectKey)) return invalid();
+    } else {
+      const report=allReports.find(r=>r.reportId===pkg.reportId);
+      if (!report || candidates.filter(c=>c.reportId===pkg.reportId).at(-1)!==pkg ||
+          stageOf(fleet,report).key!==(restore?'archived':'ready')) return invalid();
+    }
+    const updated={...pkg}, at=new Date().toISOString();
+    if (restore) {
+      delete updated.archivedAt;
+      updated.restoredAt=at;
+    } else updated.archivedAt=at;
+    const next={...fleet,[field]:fleet[field].map(c=>c===pkg ? updated : c),audit:[...fleet.audit]};
+    audit(next,actor,restore?'restore-ready':'archive-ready',pkg.reportId||pkg.objectKey,pkg.packageVersion);
+    try {
+      await saveFleetState(state,next);
+      fleet[field]=next[field];
+      fleet.audit=next.audit;
+      api.toast(restore ? (zh?'已恢复待下发':'Restored') : (zh?'已移出待下发':'Removed'));
+    } catch(e) { api.toast(e.message,'err'); }
+    if (state.fleetModal?.pkg===pkg) state.fleetModal=null;
+    api.render();
+  };
+  const manageReady = (pkg,restore=false) => {
+    if (restore) return changeReady(pkg,true);
+    state.fleetModal={type:'archive',pkg};
+    api.render();
+  };
+  const archiveModal = () => {
+    const m=state.fleetModal;
+    return modalShell(zh?'移出待下发':'Remove from ready queue',[
+      h('strong',{},m.pkg.packageVersion),
+      h('p',{},zh?'从任务中心移出，保留审批、报告和候选包。可在「升级管理」恢复，不会向设备下发命令。':
+        'Keep approvals, reports and firmware. Restore in Upgrades. No command will be sent.')
+    ],[btn(zh?'取消':'Cancel',closeModal,{disabled:m.busy}),
+       btn(zh?'确认移出':'Remove',()=>{if (!m.busy) {m.busy=true; api.render(); return changeReady(m.pkg);}},
+         {class:'gbtn btn-sm danger',disabled:m.busy})],closeModal,m.busy);
+  };
 
   const openUpload = (r) => {
     state.fleetModal = { type: 'upload', reportId: r?.reportId, standalone:r===null };
@@ -1018,7 +1110,7 @@ export function viewFleet(state, api) {
     );
   };
 
-  const modalFor = { upload: () => uploadModal(), dispatch: () => dispatchModal(), reject: () => rejectModal() };
+  const modalFor = { archive:archiveModal, upload: () => uploadModal(), dispatch: () => dispatchModal(), reject: () => rejectModal() };
 
   // ---- 页头 ----
   const zh = getLang().startsWith('zh');
@@ -1187,7 +1279,7 @@ export function viewFleet(state, api) {
     request.stale || request.warning ? h('div',{class:'fw-alert',role:'alert'},
       request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
     workspace({state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
-      openReport,openUpload,openDispatch,approveGroup,rejectReports,approve,settings,
+      openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,
       deviceOptions,codeOptions,waiting,observeN,
       scan:()=>{request.scanDone=scanTasks(state,api.render);},scanNote:request.scanning ? (zh?'正在检查新增诊断…':'Checking new diagnoses…') : request.scanNote,
       diagnostics:()=>diagnostics(state,deviceOptions,canAct,id=>deviceIsTest(fleet,id))}),

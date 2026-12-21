@@ -323,7 +323,11 @@ export function diagnostics(state, devices, canAct, isTest) {
         if (action==='stop' && logs.length) await load();
         return action==='stop'?t('诊断已停止','Stopped'):t('诊断已延长 30 分钟','Extended 30 minutes');
       };
-      sessionPanel.append(row(note(info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
+      if (info.mode==='fault_only') {
+        sessionPanel.append(note(t('仅异常监测中 · 每分钟检查新增 ERROR / FATAL。没有符合条件的异常时不上传，点名上报单独计数。',
+          'Monitoring new ERROR / FATAL logs every minute. No matching errors means no upload. Snapshots count separately.')));
+      }
+      sessionPanel.append(row(note(t('上传尝试 ','Attempts ')+info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
         note(t('到期 ','Until ')+time(info.expiresAt*1000)),/^fleet-[0-9a-f]{32}$/.test(info.sessionId)
           ? note(t('测试升级验证中，停止后可能无法收到回执','Test OTA active. Stopping may prevent receipt delivery.'))
           : button(t('延长 30 分钟','Extend 30 min'),()=>act('extend'),false,info.durationSec+1800>diagnosticLimit(info)*60),

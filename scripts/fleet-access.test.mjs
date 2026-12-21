@@ -396,6 +396,7 @@ test('standalone test uses the exact selected package, registers before arming a
     assert.equal(state.fleet.verdicts.length,0);
     assert.doesNotMatch(render(state),/下发到测试机/);
   } finally {
+    await state.fleetRequest.otaDone;
     clearTimeout(state.fleetRequest.otaTimer);
     delete globalThis.testCommand;
     delete globalThis.document;
@@ -505,4 +506,96 @@ test('malformed gzip does not block later diagnoses; changing account during a r
   assert.equal(writes,1);
   assert.equal(state.fleet.reports.length,1);
   assert.match(state.fleetRequest.scanNote,/无效批次 1/);
+});
+
+test('pending OTA reconciles off the fleet tab and merges a concurrent index change without overwriting it',async()=>{
+  globalThis.document={hidden:true};
+  const campaignId='fleet-'+'d'.repeat(32), start=Date.now()-240000;
+  const c={campaignId,state:'OTA_TEST',verificationVersion:1,uuid:'robot',deviceId:'robot',
+    createdAt:new Date(start).toISOString(),verifyUntil:new Date(start+1800000).toISOString(),packageVersion:'1.3.3'};
+  const state={...makeState(),tab:'fleet'};
+  const data={...JSON.parse(index()),campaigns:[c]};
+  let reads=0, writes=0;
+  const key='public/diagnostics/fleet-logs/robot/post_ota-'+campaignId+'.json.gz';
+  globalThis.readIndex=async o=>{
+    if(o.key===key)return gzipSync(JSON.stringify({schema:'device-log-batch/v1',deviceId:'robot',events:[],
+      reason:'post_ota',sessionId:campaignId,campaignId,candidateVersion:'1.3.3',firmwareVersion:'1.3.3',
+      bootAttempts:1,otaResult:'confirmed',resultAt:Math.floor(start/1000)+130}));
+    o.onETag('"v'+(++reads)+'"');
+    return Buffer.from(JSON.stringify(data));
+  };
+  globalThis.listTest=async()=>({items:[{key,size:100}]});
+  globalThis.writeIndex=async o=>{
+    writes++;
+    if(writes===1){
+      data.reports=[{reportId:'elsewhere',status:'APPROVED'}];
+      throw Error('S3 PUT 412: stale');
+    }
+    assert.equal(o.ifMatch,'"v'+reads+'"');
+    const saved=JSON.parse(await o.body.text());
+    assert.deepEqual(saved.reports,data.reports);
+    assert.equal(saved.campaigns[0].state,'SUMMARY');
+    return {etag:'"done"'};
+  };
+  try{
+    await loadFleetState(state);
+    state.tab='overview';
+    await state.fleetRequest.otaDone;
+    assert.equal(writes,2);
+    assert.equal(state.fleet.verdicts[0].outcome,'confirmed');
+    assert.equal(state.fleet.reports[0].status,'APPROVED');
+    assert.ok(!state.fleetRequest.stale);
+  }finally{clearTimeout(state.fleetRequest.otaTimer);delete globalThis.document;}
+});
+
+async function readyFixture() {
+  const ui=await workspaceFixture(), f=ui.state.fleet;
+  const r=f.reports[0];r.status='APPROVED';
+  const pkg={reportId:r.reportId,packageVersion:'1.3.2',builtAt:'2026-12-21T08:00:00Z',objectKey:'fix'};
+  f.candidates.push(pkg);
+  ui.count=()=>ui.element(n=>n?.props?.class==='glass fw-stat fw-ready').kids.at(-1).kids[0];
+  return {...ui,f,r,pkg};
+}
+test('remove and restore ready task with confirmation, retaining approval, package and history',async()=>{
+  const {state,click,writes,f,count}=await readyFixture();
+  assert.equal(count(),'1');
+  click('移出待下发');click('取消');assert.equal(writes.length,0);
+  click('移出待下发');await click('确认移出');
+  assert.equal(count(),'0');assert.equal(writes[0].reports[0].status,'APPROVED');
+  assert.equal(writes[0].candidates[0].objectKey,'fix');assert.equal(writes[0].audit.at(-1).action,'archive-ready');
+  click('升级管理');assert.doesNotMatch(render(state),/下发到测试机/);
+  await click('恢复待下发');assert.equal(count(),'1');
+  assert.equal(f.audit.at(-1).action,'restore-ready');assert.equal(f.campaigns.length,0);
+});
+test('only a newer confirmed firmware on every affected device supersedes a ready package',async()=>{
+  const {f,pkg,r,count,click,state,writes}=await readyFixture();
+  const c={campaignId:'c',verificationVersion:1,state:'SUMMARY',uuid:'robot',packageVersion:'1.3.10',createdAt:'2026-12-21T09:00:00Z'};
+  const v={campaignId:'c',source:'ota-verification/v1',firmwareVersion:'1.3.10',outcome:'confirmed',resultAt:1797844000};
+  f.campaigns=[c];f.verdicts=[v];assert.equal(count(),'0');
+  assert.equal(writes.length,0);
+  for (const field of [{uuid:'other'},{state:'OTA_TEST'},{packageVersion:'1.3.1'}]){
+    f.campaigns=[{...c,...field}];assert.equal(count(),'1');
+  }
+  f.campaigns=[c];r.devices.push('other');assert.equal(count(),'1');r.devices.pop();
+  v.outcome='rolled_back';assert.equal(count(),'1');v.outcome='confirmed';
+  pkg.packageVersion='1.3.2-beta';assert.equal(count(),'1');pkg.packageVersion='1.3.2';
+  click('已移出 1 · 查看或恢复');assert.match(render(state),/新版已转正/);
+  await click('恢复待下发');assert.equal(count(),'1');
+});
+test('failed removal never disappears locally and read-only accounts cannot archive',async()=>{
+  const {state,click,count,f}=await readyFixture();
+  globalThis.writeIndex=async()=>{throw Error('S3 PUT 412: stale')};
+  click('移出待下发');await click('确认移出');assert.equal(count(),'1');assert.equal(f.audit.length,0);
+  assert.doesNotMatch(render(state),/移出待下发/);
+});
+test('standalone ready task is removable but an active test is not',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  const f=state.fleet;
+  f.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,objectKey:'solo',packageVersion:'1.5.0'}];
+  click('移出待下发');await click('确认移出');
+  assert.ok(writes[0].standaloneCandidates[0].archivedAt);
+  click('已移出 1 · 查看或恢复');await click('恢复待下发');
+  assert.match(render(state),/移出待下发/);
+  f.campaigns.push({objectKey:'solo',state:'OTA_TEST',campaignId:'test'});
+  assert.doesNotMatch(render(state),/移出待下发/);
 });

@@ -74,3 +74,17 @@ test('history filters separate uninspected batches, selected dates and known rea
   assert.deepEqual(filterHistory([a,b],index,{code:'mqtt',reason:'trigger'}),{matches:[b],unknown:[]});
   assert.deepEqual(filterHistory([a,b],index,{code:'other',reason:'trigger'}),{matches:[],unknown:[]});
 });
+
+test('shutdown and MQTT messages do not imply repair failure, index timeout or camera driver errors',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const catalog=JSON.parse(readFileSync(new URL('../console/device/fault-catalog.json',import.meta.url))).faults;
+  const codes=message=>summarize({events:[{message,level:'ERROR'}]},catalog).codes;
+  assert.ok(!codes('SystemControl.cpp:563] RestartEvent kind=graceful_exit signal=15').includes('IDX_DB_REPAIR_FAIL'));
+  const mqtt=codes('AwsIotMqttService.cpp:372] AwsIotMqtt connection interrupted: AWS_ERROR_MQTT_TIMEOUT');
+  assert.ok(!mqtt.includes('KER_CAMERA_DRIVER') && !mqtt.includes('KER_VI_TIMEOUT'));
+  const db=codes('RecordIndexModule.cpp:1352] DB not initialized');
+  assert.ok(db.includes('IDX_DB_NOT_READY') && !db.includes('IDX_WAIT_TIMEOUT'));
+  assert.ok(codes('addRecordAllIndex: DB init timeout').includes('IDX_WAIT_TIMEOUT'));
+  assert.ok(codes('VI capture timeout').includes('KER_VI_TIMEOUT'));
+  assert.ok(codes('DB repair failed 3 times, exiting for watchdog restart').includes('IDX_DB_REPAIR_FAIL'));
+});
