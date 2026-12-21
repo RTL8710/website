@@ -1,13 +1,14 @@
 // node --test scripts/fleet-access.test.mjs (Node 22.15+). No browser session or AWS access.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
 import { registerHooks } from 'node:module';
 
 const mocks = {
   '../config.js': "export const COGNITO={region:'test'}, S3_BUCKET='fixture'",
   '../lib/auth.js': "export const resolvedCreds=async()=>({accessKeyId:'mock'})",
-  '../lib/sigv4.js': 'export const getS3Object=(_,o)=>globalThis.readIndex(o), listS3Objects=(_,o)=>globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=null',
-  '../lib/iot-rpc.js': 'export const sendCommand=null',
+  '../lib/sigv4.js': 'export const getS3Object=(_,o)=>globalThis.readIndex(o), listS3Objects=(_,o)=>globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=(_,url)=>url+"?X-Amz-Signature=mock"',
+  '../lib/iot-rpc.js': 'export const sendCommand=(...args)=>globalThis.testCommand(...args)',
   '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}})',
   './i18n.js': "export const getLang=()=> 'zh', t=k=>k",
   './admin-diagnostics.js': "export const diagnostics=(_state,_devices,allowed)=>allowed?'ALLOWED':'DENIED'",
@@ -304,4 +305,99 @@ test('verification exceptions precede groups, show actual evidence and cannot im
   click('查看验证');
   assert.match(render(state),/任务已登记/);
   assert.doesNotMatch(render(state),/已收到回执|已转正/);
+});
+
+test('standalone uploads require no report, coexist with report packages and wait for explicit dispatch',async()=>{
+  const {state,click,writes,select,element}=await workspaceFixture();
+  state.fleet.reports=[];
+  const linked={reportId:'old',packageVersion:'1.3.2',objectKey:'original'};
+  state.fleet.candidates=[linked];
+  click('升级管理');
+  click('独立上传升级包');
+  await select({name:'robot_system_v1.3.2.tar.gz',size:123});
+  await click('上传');
+  assert.equal(writes.length,0); // direct uploads require a verified manifest
+  const header=Buffer.alloc(512);
+  header.write('MANIFEST.json');
+  const payload=Buffer.from(JSON.stringify({version:'1.3.2',type:'system',reboot:true}));
+  header.write(payload.length.toString(8).padStart(11,'0'),124);
+  const packageFile=new File([gzipSync(Buffer.concat([header,payload,Buffer.alloc(2048)]))],'robot_system_v1.2.0.tar.gz');
+  await select(packageFile);
+  assert.equal(state.fleetUploadDraft.version,'1.3.2');
+  const save=globalThis.writeIndex;
+  globalThis.writeIndex=async o=>o.body===packageFile?{}:save(o);
+  await click('上传');
+  assert.equal(writes.length,1);
+  const saved=writes[0];
+  assert.deepEqual(saved.candidates,[linked]);
+  assert.deepEqual(saved.reports,[]);
+  assert.deepEqual(saved.campaigns,[]);
+  assert.equal(saved.buildRequested,undefined);
+  assert.equal(saved.standaloneCandidates[0].latestPackage,false);
+  assert.equal(saved.standaloneCandidates[0].packageVersion,'1.3.2');
+  const ready=element(n=>n?.props?.class==='glass fw-stat fw-ready');
+  assert.equal(ready.kids.at(-1).kids[0],'1');
+  ready.props.onclick();
+  click('下发到测试机');
+  assert.match(render(state),/请先在「系统设置」/);
+  assert.equal(state.fleetModal.objectKey,saved.standaloneCandidates[0].objectKey);
+  assert.equal(writes.length,1);
+});
+
+test('ready counts actionable reports and standalone packages, never historical versions or active tests',async()=>{
+  const {state,element,click}=await workspaceFixture();
+  state.fleet.reports.slice(0,2).forEach((r,i)=>{
+    r.status='APPROVED';
+    for (const v of ['1.3.1','1.3.2']) state.fleet.candidates.push({reportId:r.reportId,packageVersion:v});
+  });
+  const count=()=>element(n=>n?.props?.class==='glass fw-stat fw-ready').kids.at(-1).kids[0];
+  assert.equal(count(),'2');
+  state.fleet.standaloneCandidates=[{packageVersion:'1.4.0',objectKey:'solo',standalone:true,channel:'candidate',latestPackage:false}];
+  assert.equal(count(),'3');
+  state.fleet.campaigns.push({objectKey:'solo',state:'OTA_TEST',campaignId:'solo-test',deviceId:'robot'});
+  assert.equal(count(),'2');
+  click('升级管理');
+  assert.match(render(state),/独立上传升级包/);
+  state.fleet.allowlists.person=[{id:'someone-else'}];
+  assert.doesNotMatch(render(state),/独立上传升级包|下发到测试机/);
+});
+
+test('standalone test uses the exact selected package, registers before arming and awaits verification',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  state.tab='fleet';
+  state.fleet.allowlists.device=[{id:'robot',role:'test'}];
+  state.fleet.reports=[];
+  const objectKey='public/diagnostics/fleet-candidates/1.4.0/pkg.tar.gz';
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.4.0',objectKey}];
+  const calls=[];
+  globalThis.document={hidden:true};
+  globalThis.testCommand=async (id,method,params)=>{
+    calls.push({id,method,params,registered:writes.length});
+    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off'}}};
+    if (method==='setLogShipCommand') return {status:1124,params:{logShipService:{
+      accepted:true,sessionId:params.logShipService.sessionId,mode:'ota_diag',remainingSec:1800}}};
+    return {status:1055};
+  };
+  try {
+    click('升级管理');
+    click('下发到测试机');
+    assert.equal(calls.length,0);
+    await click('下发测试升级');
+    assert.deepEqual(calls.map(c=>[c.id,c.method,c.registered]),[
+      ['robot','getLogShipCommand',0],['robot','setLogShipCommand',1],['robot','setRemoteOtaServiceCommand',1]]);
+    const [campaign]=writes[0].campaigns;
+    assert.equal(campaign.state,'OTA_TEST');
+    assert.equal(campaign.reportId,undefined);
+    assert.equal(campaign.objectKey,objectKey);
+    assert.equal(calls[1].params.logShipService.durationSec,1800);
+    const cmd=calls[2].params.remoteOtaService;
+    assert.equal(cmd.upgradeOther,campaign.campaignId);
+    assert.equal(new URL(cmd.upgradeFileUrl).pathname,'/'+objectKey);
+    assert.equal(state.fleet.verdicts.length,0);
+    assert.doesNotMatch(render(state),/下发到测试机/);
+  } finally {
+    clearTimeout(state.fleetRequest.otaTimer);
+    delete globalThis.testCommand;
+    delete globalThis.document;
+  }
 });

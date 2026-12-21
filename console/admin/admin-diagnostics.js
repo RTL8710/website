@@ -7,6 +7,8 @@ import { getLang } from './i18n.js';
 import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221i';
 import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221f';
 
+import { diagnosticLimit, timePicker } from './diagnostic-time.js?v=20261221j';
+
 const uid = () => crypto.randomUUID();
 const size = n => n >= 1048576 ? (n/1048576).toFixed(1)+' MiB' : n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KiB';
 const time = iso => new Date(iso).toLocaleString();
@@ -40,20 +42,20 @@ export function diagnostics(state, devices, canAct, isTest) {
     stopped:'已停止',expired:'已到期',quota:'额度已用完',empty:'没有匹配日志','storage-error':'无法保存诊断状态',
     'identity-error':'设备标识异常','gzip-failed':'日志压缩失败','session-mismatch':'会话已变化，请刷新状态',
     'rate-limit':'上报频繁，请稍后重试','daily-limit':'已达每日限额','already-active':'诊断已开启',
-    'invalid-extension':'延长后不能超过 24 小时','invalid-version':'候选版本无效','invalid-params':'诊断参数无效',
+    'invalid-extension':'无法延长，请检查设备支持的最长时长和当前会话','invalid-version':'候选版本无效','invalid-params':'诊断参数无效',
     'clock-or-service':'设备时间或服务异常',duplicate:'请求已处理'};
   const localStatus = key => zh && Object.hasOwn(statuses,key) ? statuses[key] : key;
   const index = new Map(), failedReads = new Set();
   let query = {};
   const choose = (name,items,value,onchange) => h('select',{title:name,'aria-label':name,onchange,
     style:{maxWidth:'100%',minHeight:'34px'}},items.map(([v,l])=>h('option',{value:String(v),selected:v===value},l)));
-  const durationOptions = [5,15,30,60,120,360,720,1440].map(v=>[v,v<60?v+' min':v/60+' h']);
   let id = '', info, busy = false, stamp = 0, logs = [], page = 0, mode = 'fault_only', timer;
   const fields = {duration:30,interval:5,level:'warning',lookback:30,module:'all',version:''};
   const device = choose(t('选择设备','Device'),[['',t('选择设备…','Select device…')],...devices.map(d=>[d.value,d.label])],'', () => {
     id = device.value;
     info = null; logs = []; page = 0; mode = 'fault_only';
     index.clear(); failedReads.clear(); query = {};
+    fields.duration=fields.lookback=30;
     fields.version = ''; detail.replaceChildren(); message.textContent = '';
     paint();
     if (id) run(refresh);
@@ -252,6 +254,12 @@ export function diagnostics(state, devices, canAct, isTest) {
     return h('label',{style:{display:'flex',alignItems:'center',gap:'6px'}},note(label),
       choose(label,items,fields[k],e=>{fields[k]=typeof fields[k]==='number'?Number(e.target.value):e.target.value;}));
   }
+  function windowField(title,key) {
+    const limit=diagnosticLimit(info);
+    if (fields[key]>limit) fields[key]=30;
+    return timePicker({title,zh,disabled:busy,value:fields[key],limit,snapshot:key==='lookback',
+      onChange:minutes=>{fields[key]=minutes;}});
+  }
   function paint() {
     clearInterval(timer);
     body.replaceChildren(); history.replaceChildren();
@@ -268,9 +276,9 @@ export function diagnostics(state, devices, canAct, isTest) {
     const countdown = () => {
       if (!live()) { clearInterval(timer); return; }
       const left = Math.max(0,Math.ceil(info.remainingSec - (Date.now()-stamp)/1000));
-      status.textContent = labels[info.mode] + (active ? ' · ' + (left ? Math.floor(left/60)+'m '+left%60+'s' :
+      status.textContent = labels[info.mode] + (active ? ' · ' + (left ? (left>=86400?Math.floor(left/86400)+(zh?' 天 ':'d '):'')+(left>=3600?Math.floor(left%86400/3600)+'h ':'')+Math.floor(left%3600/60)+'m '+left%60+'s' :
         t('正在确认到期状态','Checking deadline')) : '');
-      if (!busy && active && !document.hidden && (!left || Date.now()-stamp >= 60000)) {
+      if (!busy && active && !document.hidden && !root.querySelector('dialog[open]') && (!left || Date.now()-stamp >= 60000)) {
         clearInterval(timer);
         queueMicrotask(()=>run(async()=>{
           const previous=info.sessionId;
@@ -297,8 +305,9 @@ export function diagnostics(state, devices, canAct, isTest) {
         note(t('最近状态','Last')+' ' +localStatus(info.lastStatus)+' · '+t('成功 / 失败','OK / failed')+' '+info.shippedCount+' / '+info.failedCount)]:[])));
     if (info && !active) {
       sessionPanel.append(note(t('每次诊断最多尝试上传 20 次或 2 MiB，达到任一上限即停止。','Stops at 20 attempts or 2 MiB per session.')));
+      if (mode==='fault_only') sessionPanel.append(note(t('仅异常每分钟检查 ERROR / FATAL，同模块同级别上报成功后冷却 30 分钟。','Checks ERROR / FATAL every minute. Same module and level have a 30-minute cooldown.')));
       sessionPanel.append(row(choose(t('诊断模式','Mode'),modes.filter(m=>m!=='ota_diag'||isTest(id)).map(m=>[m,labels[m]]),
-        mode,e=>{mode=e.target.value;paint();}),field(t('时长','Duration'),'duration',durationOptions),
+        mode,e=>{mode=e.target.value;paint();}),windowField(t('时长','Duration'),'duration'),
         mode==='timed'?field(t('间隔','Interval'),'interval',[1,5,10,15,30,60].map(v=>[v,v+' min'])):null,
         mode==='ota_diag'?h('input',{placeholder:t('候选版本','Candidate version'),value:fields.version,oninput:e=>{fields.version=e.target.value.trim();}}):null,
         button(t('开启诊断','Start'),async()=>{
@@ -317,14 +326,14 @@ export function diagnostics(state, devices, canAct, isTest) {
       sessionPanel.append(row(note(info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
         note(t('到期 ','Until ')+time(info.expiresAt*1000)),/^fleet-[0-9a-f]{32}$/.test(info.sessionId)
           ? note(t('测试升级验证中，停止后可能无法收到回执','Test OTA active. Stopping may prevent receipt delivery.'))
-          : button(t('延长 30 分钟','Extend 30 min'),()=>act('extend')),
+          : button(t('延长 30 分钟','Extend 30 min'),()=>act('extend'),false,info.durationSec+1800>diagnosticLimit(info)*60),
         button(t('立即停止','Stop now'),()=>act('stop'),true)));
     }
     if (info) {
       overview.append(row(note(t('采集条件','Collection filters')),field(t('日志级别','Level'),'level',[['info','INFO+'],['warning','WARN+'],['error','ERROR+']]),
       field(t('模块','Module'),'module',[['all',t('全部','All')],...['system','crash','mqtt','camera','record','memory','agora','kvs','ota'].map(k=>[k,k])])));
       once.append(note(t('只请求一次日志，不开启持续诊断。','One upload without starting a session.')),
-        row(field(t('单次回溯','Snapshot range'),'lookback',durationOptions),
+        row(windowField(t('单次回溯','Snapshot range'),'lookback'),
       button(t('点名上报一次','Request snapshot'),snapshot,true,info.snapshotPending)));
       body.append(h('div',{class:'fw-split'},once,sessionPanel));
     }

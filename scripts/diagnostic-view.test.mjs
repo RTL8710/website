@@ -12,6 +12,7 @@ const hooks = registerHooks({
   },
 });
 const {eventView,diagnosticView} = await import('../console/admin/diagnostic-view.js');
+const {diagnosticLimit,timePicker,windowLabel}=await import('../console/admin/diagnostic-time.js');
 hooks.deregister();
 
 function view(events) {
@@ -88,4 +89,16 @@ test('device metrics come from the selected batch and legacy logs keep the diagn
   assert.match(JSON.stringify(legacy.metrics),/未采集设备指标/);
   assert.doesNotMatch(JSON.stringify(legacy.metrics),/13.5%/);
   assert.match(JSON.stringify(legacy.diagnosis),/历史日志初筛/);
+});
+
+test('window options use device capabilities, retain minute units and never exceed 30 days',()=>{
+  assert.equal(diagnosticLimit({}),1440);
+  assert.equal(diagnosticLimit({maxDiagnosticSec:86400}),1440);
+  assert.equal(diagnosticLimit({maxDiagnosticSec:2592000}),43200);
+  assert.equal(diagnosticLimit({maxDiagnosticSec:3000000}),43200);
+  assert.equal(windowLabel(30,true),'30 分钟');
+  assert.equal(windowLabel(720,true),'12 小时');
+  for (const days of [3,5,7,15,30]) assert.equal(windowLabel(days*1440,true),days+' 天');
+  const field=timePicker({title:'时长',value:30,limit:43200,zh:true});
+  assert.equal(field.children[1].props['aria-haspopup'],'dialog');
 });

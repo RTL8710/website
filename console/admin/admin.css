@@ -1712,7 +1712,7 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
   color:var(--tone,var(--text-md));background:color-mix(in srgb,currentColor 11%,transparent);
 }
 .fw-badge{font-weight:600;font-size:12px;white-space:nowrap;border-radius:30px;padding:4px 10px}
-.fw-stats,.fw-split,.fw-settings{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.fw-stats,.fw-split,.fw-settings{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
 .fw-split{grid-template-columns:repeat(2,minmax(0,1fr))}
 .fw-settings{grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))}
 .fleet-page .fw-stat{
@@ -1784,7 +1784,10 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
   .fw-stat i{width:30px;height:30px}
 }
 @media(max-width:760px){
-  .fw-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .fw-stats{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+  .fleet-page .fw-stat{flex-direction:column;gap:4px;padding:9px 2px;text-align:center;font-size:12px;border-radius:12px}
+  .fleet-page .fw-stat i{width:24px;height:24px;font-size:12px;border-radius:8px}
+  .fw-stat strong{margin:0}
   .fw-split{grid-template-columns:minmax(0,1fr)}
   .fw-panel,.fleet-page .fw-hero{padding:12px}
   .fw-row{grid-template-columns:62px minmax(0,1fr);gap:10px}
@@ -1797,4 +1800,52 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
   .fw-controls,.fw-actions{max-width:100%}
   .fw-filters label,.fw-filters select,.fw-filters input[type=search]{width:100%;max-width:100%!important}
   .fw-filters label input{flex:1}
+}
+.fw-task-note,.fw-time-field,.fw-time-trigger,.fw-time-preview{display:flex;align-items:center;gap:8px}
+.fw-task-note i{color:var(--accent)}
+.fw-time-field{font-size:13px;color:var(--text-md);flex-wrap:wrap}
+.fw-time-trigger,.fw-time-close{
+  display:inline-flex;justify-content:center;align-items:center;font:inherit;
+  background:var(--input-bg);color:var(--text-hi);border:1px solid var(--border);
+  border-radius:10px;min-height:36px;padding:0 12px;cursor:pointer;transition:border-color .18s;
+}
+.fw-time-trigger i:first-child{color:var(--accent)}
+.fw-time-trigger i:last-child{font-size:10px;color:var(--text-md)}
+.fw-time-close{width:36px}
+.fw-time-trigger:disabled{cursor:wait;opacity:.6}
+.fw-time-trigger:hover,.fw-time-close:hover{border-color:var(--accent)}
+.fw-time-dialog{
+  margin:auto;padding:0;width:min(460px,calc(100vw - 28px));max-height:92dvh;
+  border-radius:20px;border:1px solid var(--border-strong);background:var(--bg1);color:var(--text-hi);
+  font:inherit;box-shadow:0 24px 86px rgba(0,0,0,.35);overscroll-behavior:contain;
+}
+.fw-time-dialog::backdrop{background:rgba(4,9,19,.58);backdrop-filter:blur(5px)}
+.fw-time-inner{padding:22px;display:grid;gap:15px}
+.fw-time-inner h3{font-size:18px;margin:0}
+.fw-time-inner fieldset{min-width:0;border:0;padding:0;margin:0}
+.fw-time-inner legend{color:var(--text-md);font-weight:600;margin-bottom:6px}
+.fw-time-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.fw-time-inner fieldset:first-of-type .fw-time-options,.fw-time-inner fieldset:last-of-type .fw-time-options{grid-template-columns:repeat(3,minmax(0,1fr))}
+.fw-time-options label{position:relative;cursor:pointer}
+.fw-time-options label span{
+  display:grid;place-items:center;min-height:42px;border-radius:10px;border:1px solid var(--border);
+  background:var(--input-bg);font-size:14px;font-variant-numeric:tabular-nums;transition:background .18s,border-color .18s;
+}
+.fw-time-options label input[type=radio]{position:absolute;width:1px;height:1px;opacity:0;padding:0}
+.fw-time-options input:checked+span,.fw-time-options label:hover input:enabled+span{
+  color:var(--accent);background:var(--acc-soft);border-color:var(--accent);font-weight:700;
+}
+.fw-time-options input:focus-visible+span,.fw-time-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.fw-time-options input:disabled+span{opacity:.45;cursor:not-allowed}
+.fw-time-limit{color:var(--fw-gold)}
+.fw-time-preview{border-top:1px solid var(--border);padding-top:14px;justify-content:space-between;color:var(--text-md)}
+.fw-time-preview strong{font-size:14px;color:var(--text-hi)}
+@media(max-width:1000px) and (min-width:761px){
+  .fleet-page .fw-stat{padding:10px;gap:5px;font-size:12px}
+  .fleet-page .fw-stat i{display:none}
+}
+@media(max-width:480px){
+  .fw-time-inner{padding:16px;gap:12px}
+  .fw-time-options label span{font-size:12px}
+  .fw-time-dialog .fw-actions button{min-height:40px}
 }

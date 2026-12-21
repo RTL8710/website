@@ -68,6 +68,11 @@ export function workspace(ctx) {
     const test = st.test;
     items.push({key:st.key==='waiting'?'testing':st.key,r,test});
   }
+  const independent = fleet.standaloneCandidates.filter(c=>c.standalone===true && !c.reportId &&
+    c.channel==='candidate' && c.latestPackage===false && c.objectKey);
+  for (const pkg of independent) {
+    if (!tests.some(c=>c.objectKey===pkg.objectKey)) items.push({key:'ready',pkg});
+  }
   // Also surface independent verification tasks without a corresponding report.
   for (const test of tests) {
     if (byReport.has(test.reportId)) continue;
@@ -86,7 +91,7 @@ export function workspace(ctx) {
     ui.target=test.campaignId;
     jump('upgrade');
   }
-  const stats = h('div',{class:'fw-stats'},...['review','need_pkg','testing','issue'].map(k=>{
+  const stats = h('div',{class:'fw-stats'},...['review','need_pkg','ready','testing','issue'].map(k=>{
     const active = ui.tab==='tasks' && ui.filter===k;
     const n = items.filter(x=>x.key===k).length;
     return h('button',{type:'button',class:'glass fw-stat fw-'+k,'aria-pressed':String(active),
@@ -107,7 +112,18 @@ export function workspace(ctx) {
     if (key==='need_pkg' || key==='issue') return button(tr('上传修复包','Upload fix'),()=>openUpload(r),'primary');
     return null;
   }
-  function taskRow({key,r,group:g,test}) {
+  function standaloneActions(pkg) {
+    if (!canAct) return null;
+    const running=tests.some(c=>c.objectKey===pkg.objectKey && activeTest(c));
+    return running ? badge(tr('验证中','Verifying'),'testing')
+      : button(tr('下发到测试机','Send to test device'),()=>openDispatch(null,pkg),'primary',fleet.mode==='paused');
+  }
+  function taskRow({key,r,group:g,test,pkg}) {
+    if (pkg) return h('div',{class:'fw-item'},h('div',{class:'fw-row'},
+      badge(types.ready[0],'ready'),
+      h('div',{class:'fw-subject'},h('strong',{},tr('独立候选包','Standalone candidate')+' · '+pkg.packageVersion),
+        muted(tr('仅供白名单测试机使用','Test devices only'))),
+      muted(fmtTime(pkg.builtAt)),actions(standaloneActions(pkg))));
     const code = g?.code || primaryFinding(r,false)?.code;
     const ids = g ? [...g.devices] : r?.devices || [];
     const who = ids.length>1 ? ids.length+tr(' 台设备',' devices') : devName(ids[0] || test?.deviceId) || '—';
@@ -153,6 +169,8 @@ export function workspace(ctx) {
         ui.filter,k=>jump('tasks',k)),
         canAct && reviews.length && ['all','review'].includes(ui.filter)
           ? button(tr('驳回所有待审批','Reject all')+' ('+reviews.length+')',()=>rejectReports(reviews,tr('全部待审批报告','All reports in review')),'danger') : null),
+      h('div',{class:'fw-task-note'},icon('circle-info'),
+        muted(tr('审批只处理分析报告中的严重故障。点名日志可在远程诊断查看，不会自动建单或下发升级。','Only major findings in reports enter review. Snapshots do not create tasks or deploy updates.'))),
       pages(list,ui.tasks,api.render,taskRow),
       h('div',{class:'fw-foot'},muted(tr('待分析 ','Awaiting analysis ')+ctx.waiting+'  ·  '+tr('仅观察 ','Observation ')+ctx.observeN),
         previous ? button(tr('最近转正 · ','Latest confirmed · ')+devName(previous.deviceId)+' · '+previous.packageVersion,()=>showTest(previous)) : null));
@@ -184,15 +202,18 @@ export function workspace(ctx) {
     return entry;
   }
   function upgrades() {
-    const packages = [...fleet.candidates].reverse();
+    const packages = [...fleet.candidates,...independent].reverse()
+      .sort((a,b)=>String(b.builtAt||'').localeCompare(String(a.builtAt||'')));
     const missing = items.filter(x=>x.r && ['need_pkg','issue'].includes(x.key) && !latest.has(x.r.reportId));
     return h('div',{class:'fw-stack'},
-      h('section',{class:'glass fw-panel'},h('h3',{},tr('测试升级','Test upgrades')),
-        muted(tr('本页打开时自动核查回执。固件转正后，原故障仍需观察。','Receipts are checked here. Confirmation does not resolve the original fault.')),
-        pages(tests,ui.tests,api.render,timeline)),
-      h('section',{class:'glass fw-panel'},h('h3',{},tr('候选固件','Candidate firmware')),
+      h('section',{class:'glass fw-panel'},
+        h('div',{class:'fw-between'},h('h3',{},tr('候选固件','Candidate firmware')),
+          canAct ? button(tr('独立上传升级包','Upload standalone package'),()=>openUpload(null),'primary') : null),
         muted(tr('仅用于测试设备，正式发布请前往 OTA。','For test devices only. Use OTA for releases.')),
         pages([...missing.map(x=>({reportId:x.r.reportId})),...packages],ui.packages,api.render,c=>{
+          if (independent.includes(c)) return h('div',{class:'fw-item'},
+            h('div',{class:'fw-between'},controls(h('strong',{},c.packageVersion),badge(tr('独立上传','Standalone'),'review'),
+              muted(fmtTime(c.builtAt))),standaloneActions(c)),raw(c));
           const r = byReport.get(c.reportId);
           const current = !c.packageVersion || latest.get(c.reportId)===c;
           const code = primaryFinding(r,false)?.code;
@@ -201,7 +222,11 @@ export function workspace(ctx) {
               muted(code || title(code)),muted(fmtTime(c.builtAt))),
             actions(r?view(r):null,current?packageActions(r):null)),
             c.packageVersion ? raw(c) : null);
-        })));
+        })),
+      h('section',{class:'glass fw-panel'},h('h3',{},tr('测试升级','Test upgrades')),
+        tests.length ? muted(tr('本页打开时自动核查回执。固件转正后，原故障仍需观察。','Receipts are checked here. Confirmation does not resolve the original fault.'))
+          : muted(tr('暂无测试升级。手动下发候选包后，这里会显示验证进度和结果。','Dispatch a candidate to see verification results here.')),
+        tests.length ? pages(tests,ui.tests,api.render,timeline) : null));
   }
   const body = {tasks,diag:diagnostics,upgrade:upgrades,settings,
     history:()=>historyPanel(ctx,ui,byReport,timeline,view,title)}[ui.tab]();

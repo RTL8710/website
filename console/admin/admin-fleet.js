@@ -1,5 +1,5 @@
 // Fleet index, permissions and actions. The workspace renders one section at a time.
-import { workspace } from './fleet-workspace.js?v=20261221i';
+import { workspace } from './fleet-workspace.js?v=20261221j';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -10,7 +10,7 @@ import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221i';
+import { diagnostics } from './admin-diagnostics.js?v=20261221j';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -30,6 +30,7 @@ function emptyFleet() {
     jobs: [],
     reports: [],
     candidates: [],
+    standaloneCandidates: [],
     campaigns: [],
     verdicts: [],
     catalogOverlay: [],
@@ -86,7 +87,8 @@ export async function loadFleetState(state, onCatalogReady) {
     }
     const data = JSON.parse(new TextDecoder().decode(buf));
     if (data?.schema !== 'fleet-state/v1' || !Array.isArray(data.allowlists?.person) ||
-        !Array.isArray(data.reports) || !Array.isArray(data.jobs)) throw new Error('invalid-index');
+        !Array.isArray(data.reports) || !Array.isArray(data.jobs) ||
+        (data.standaloneCandidates !== undefined && !Array.isArray(data.standaloneCandidates))) throw new Error('invalid-index');
     return Object.assign(emptyFleet(),data);
   }
   try {
@@ -589,8 +591,8 @@ export function viewFleet(state, api) {
     api.render();
   };
 
-  // 登记候选包：reportId 必须是已批准的报告。返回 true 表示成功。
-  const uploadCandidate = async (reportId, draft) => {
+  // Only the dedicated independent upload entry may omit a report.
+  const uploadCandidate = async ({reportId,standalone}, draft) => {
     const { file, controller } = draft;
     const version = draft.version.trim();
     const request = state.fleetRequest;
@@ -598,7 +600,8 @@ export function viewFleet(state, api) {
       currentRequest(state,request) && state.fleet === fleet && !request.stale;
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能登记候选包'), 'err'); return false; }
     const report = allReports.find((r) => r.reportId === reportId);
-    if (!report || report.status !== 'APPROVED') {
+    if (standalone && (reportId || !draft.verified)) throw Error('独立上传需要有效的固件清单');
+    if (!standalone && (!reportId || !report || report.status !== 'APPROVED')) {
       api.toast(label('fleetNeedApprove', '报告批准后才能登记候选包'), 'err');
       return false;
     }
@@ -630,26 +633,27 @@ export function viewFleet(state, api) {
     draft.progress = 100;
     draft.saving = true;
     api.render();
+    const field = standalone ? 'standaloneCandidates' : 'candidates';
     const next = {...fleet, audit:[...fleet.audit],
-      candidates:fleet.candidates.filter(c => c.packageVersion !== version || c.reportId !== reportId)};
-    next.candidates.push({
-      reportId,
-      packageVersion: version,
-      objectKey: key,
-      channel: 'candidate',
-      latestPackage: false,
-      builtAt: new Date().toISOString(),
+      [field]:fleet[field].filter(c=>c.packageVersion!==version || (!standalone && c.reportId!==reportId))};
+    next[field].push({
+      ...(standalone ? {standalone:true} : {reportId}),
+      packageVersion:version, objectKey:key, channel:'candidate', latestPackage:false,
+      builtAt:new Date().toISOString(),
     });
-    next.buildRequested = { reportId, version, at: new Date().toISOString(), by: actor };
-    audit(next, actor, 'candidate', version, key);
+    if (!standalone) next.buildRequested = {reportId,version,at:new Date().toISOString(),by:actor};
+    audit(next,actor,standalone?'standalone-candidate':'candidate',version,key);
     await saveFleetState(state,next);
-    Object.assign(fleet,{candidates:next.candidates, audit:next.audit, buildRequested:next.buildRequested});
+    fleet[field]=next[field];
+    fleet.audit=next.audit;
+    if (!standalone) fleet.buildRequested=next.buildRequested;
+    if (state.fleetUI) state.fleetUI.packages.page=0;
     api.toast(label('fleetCandidateSaved', '修复包已登记，只作为候选包保存'));
     return true;
   };
 
   // true 表示已登记并尝试下发，安装结果以回执为准。
-  const dispatchCandidate = async ({ version, deviceId, reportId }) => {
+  const dispatchCandidate = async ({ version, deviceId, reportId, standalone, objectKey }) => {
     const request = state.fleetRequest;
     const live = () => currentRequest(state,request) && state.fleet === fleet &&
       state.tab === 'fleet' && !request.stale && fleet.mode !== 'paused' &&
@@ -664,10 +668,13 @@ export function viewFleet(state, api) {
       api.toast(label('fleetBusy', '该设备已有升级任务'), 'err');
       return false;
     }
-    const cand = candidates.find(c => c.packageVersion === version && c.reportId === reportId);
-    if (!allReports.some(r => r.reportId === reportId && r.status === 'APPROVED') ||
-        !cand?.objectKey?.startsWith(CAND_PREFIX + version + '/') || cand.latestPackage)
-      throw Error('请确认已批准报告和候选包');
+    const source = standalone ? fleet.standaloneCandidates : candidates;
+    const cand = source.find(c=>c.objectKey===objectKey && c.packageVersion===version);
+    const authorized = standalone
+      ? !reportId && cand?.standalone===true && !cand.reportId && cand.channel==='candidate' && cand.latestPackage===false
+      : reportId && cand?.reportId===reportId && allReports.some(r=>r.reportId===reportId && r.status==='APPROVED');
+    if (!authorized || !cand?.objectKey?.startsWith(CAND_PREFIX + version + '/') || cand.latestPackage)
+      throw Error('请核对候选包来源和审批状态');
     const dev = (state.devices || []).find((d) => d.id === deviceId || d.uuid === deviceId || d.deviceUuid === deviceId);
     const uuid = (dev && (dev.uuid || dev.deviceUuid)) || deviceId;
     const creds = await resolvedCreds();
@@ -716,12 +723,12 @@ export function viewFleet(state, api) {
   const closeModal = () => { state.fleetModal = null; state.fleetUploadDraft = null; state.fleetDispatchDraft = null; api.render(); };
 
   const openUpload = (r) => {
-    state.fleetModal = { type: 'upload', reportId: r.reportId };
+    state.fleetModal = { type: 'upload', reportId: r?.reportId, standalone:r===null };
     state.fleetUploadDraft = { version: '', file: null, busy: false };
     api.render();
   };
   const openDispatch = (r, cand) => {
-    state.fleetModal = { type: 'dispatch', reportId: r.reportId, version: cand.packageVersion };
+    state.fleetModal = {type:'dispatch',reportId:r?.reportId,standalone:r===null,version:cand.packageVersion,objectKey:cand.objectKey};
     state.fleetDispatchDraft = { deviceId: testDevices[0] ? testDevices[0].id : '', busy: false };
     api.render();
   };
@@ -743,6 +750,8 @@ export function viewFleet(state, api) {
       if (m?.type === 'test_report') {
         d.error = reportError;
         d.version = '';
+      } else if (!m && state.fleetModal?.standalone) {
+        d.error = zh ? '未找到可验证的 MANIFEST.json，请选择完整固件包。' : 'A valid MANIFEST.json is required.';
       } else if (m) {
         const version = typeof m.version === 'string' ? m.version : '';
         d.version = version.replace(/^v(?=\d)/i,'');
@@ -768,11 +777,11 @@ export function viewFleet(state, api) {
   const confirmUpload = async () => {
     const d = state.fleetUploadDraft;
     const m = state.fleetModal;
-    if (!d || !m || d.busy || d.checking || d.error) return;
+    if (!d || !m || d.busy || d.checking || d.error || (m.standalone && !d.verified)) return;
     Object.assign(d,{busy:true,progress:0,saving:false,controller:new AbortController()});
     api.render();
     try {
-      const ok = await uploadCandidate(m.reportId,d);
+      const ok = await uploadCandidate(m,d);
       if (ok && state.fleetUploadDraft === d) closeModal();
     } catch (e) {
       if (state.fleetUploadDraft === d) api.toast(e?.message || String(e), 'err');
@@ -791,7 +800,7 @@ export function viewFleet(state, api) {
     d.busy = true;
     api.render();
     try {
-      const ok = await dispatchCandidate({ version: m.version, deviceId: d.deviceId, reportId: m.reportId });
+      const ok = await dispatchCandidate({...m,deviceId:d.deviceId});
       if (ok) { state.fleetModal = null; state.fleetDispatchDraft = null; }
     } catch (e) {
       api.toast((e && e.message) || String(e), 'err');
@@ -841,10 +850,12 @@ export function viewFleet(state, api) {
       : d.file ? text('未读取到清单，请核对版本号','Manifest unavailable. Check the version.')
       : text('选择固件包后自动填写版本号','Select firmware to fill in the version.');
     return modalShell(
-      label('fleetUploadPkg', '上传修复包'),
+      state.fleetModal.standalone ? text('独立上传升级包','Upload standalone package') : label('fleetUploadPkg', '上传修复包'),
       [
         h('div', { class:'faint', style:{marginBottom:'14px',lineHeight:1.6} },
-          label('fleetUploadHint', '对应报告 ') + (state.fleetModal.reportId || '') + label('fleetUploadHint2', '。只保存为候选包，不会推送给正式设备。')),
+          state.fleetModal.standalone
+            ? text('无需关联报告。同版本将更新独立候选包，上传后须手动下发到白名单测试机。','No report required. Replaces the standalone candidate for this version. Dispatch manually to test devices.')
+            : label('fleetUploadHint', '对应报告 ') + (state.fleetModal.reportId || '') + label('fleetUploadHint2', '。只保存为候选包，不会推送给正式设备。')),
         h('div',{style:{display:'flex',gap:'12px',alignItems:'center',marginBottom:'14px'}},
           input,
           btn(d.file ? text('重新选择','Change file') : text('选择固件包','Choose firmware'),
@@ -862,7 +873,7 @@ export function viewFleet(state, api) {
       [
         btn(label('cancel','取消'),cancel,{disabled:d.saving}),
         btn(d.busy ? label('fleetUploading','上传中…') : label('upload','上传'),confirmUpload,
-          {class:'gbtn btn-sm primary',disabled:d.busy || d.checking || !!d.error || !d.file}),
+          {class:'gbtn btn-sm primary',disabled:d.busy || d.checking || !!d.error || !d.file || (state.fleetModal.standalone && !d.verified)}),
       ],
       cancel, d.saving,
     );
@@ -877,6 +888,7 @@ export function viewFleet(state, api) {
       label('fleetDispatchTest', '下发到测试机'),
       [
         h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
+          m.standalone ? (getLang().startsWith('zh') ? '独立测试升级 · ' : 'Standalone test · ')+m.version :
           label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。'),
         h('div',{class:'faint'},'同时开启 30 分钟 OTA 验证，仅采集升级与崩溃相关日志，回执上传后自动停止。'),
         noDevices
