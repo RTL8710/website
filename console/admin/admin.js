@@ -17,19 +17,19 @@ import {
   listAllLicenseBatches, createLicenseBatch, updateLicenseBatch,
   listDeviceLicensesByBatch, activateDeviceLicense,
   getOpsLogShipAllowlist, saveOpsLogShipAllowlist,
-} from '../lib/graphql.js?v=20261218b';
+} from '../lib/graphql.js?v=20261221q';
 import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object } from '../lib/sigv4.js';
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
-import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js';
+import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js?v=20261221q';
 import { h, mount, loading, emptyState } from '../lib/ui.js';
 import { payAdmin } from '../lib/pay-admin.js?v=20261209b';
 import { submitAlipayPay } from '../lib/alipay-form.js?v=20261209d';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
 import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
-  t, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
+  t, getLang, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet, watchTests } from './admin-fleet.js?v=20261221p';
+import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261221q';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -217,6 +217,7 @@ function clearAdminPersist() {
 }
 function clearAdminDataCache() {
   state.fleet = state.fleetRequest = state.fleetError = null;
+  state.fleetTransfers = null;
   state.fleetUI = state.fleetFilter = state.fleetModal = state.fleetReportView = null;
   state.fleetDraft = state.fleetUploadDraft = state.fleetDispatchDraft = null;
   state.users = state.devices = state.binds = state.packages = state.records = null;
@@ -614,6 +615,8 @@ function applyOtaPush(detail) {
   if (d.method !== 'updateRemoteOtaStatusCommand') return;
   const ug = state.upgrade;
   if (!ug.tracking) return;
+  const target=state.devices?.find(dev=>dev.id===ug.deviceId);
+  if (d.deviceUuid && d.deviceUuid!==(target?.uuid || target?.deviceUuid || ug.deviceId)) return;
   let p = d.params || {};
   if (p.remoteOtaStatus && typeof p.remoteOtaStatus === 'object') p = p.remoteOtaStatus;
   const progress = Number(p.progress);
@@ -646,7 +649,7 @@ function applyOtaPush(detail) {
 if (!window.__adminOtaPushBound) {
   window.__adminOtaPushBound = true;
   window.addEventListener('iot-push', (ev) => {
-    try { applyOtaPush(ev && ev.detail); } catch (e) { console.warn('[admin] ota push', e); }
+    try { if (!applyFleetOtaPush(state,ev.detail)) applyOtaPush(ev.detail); } catch (e) { console.warn('[admin] ota push', e); }
   });
 }
 function resolveDeviceType(dev) {
@@ -908,8 +911,7 @@ function warmOverviewCosts() {
     if (!ready) {
       if (!state.awsCost) {
         state.awsCost = {
-          month: { totalUsd: 0, byService: [], daily: [] },
-          months: { totalUsd: 0, byService: [], daily: [] },
+          month:null, months:null,
           refreshedAt: '', source: 'none', err: '',
         };
       }
@@ -4842,7 +4844,7 @@ function switchCloudSubScope(k) {
   state._err = '';
   render();
   // 两侧数据在进入云订阅时已并行拉取；仅缺一侧时补拉
-  if (next === 'amazon' && !state.awsCost) {
+  if (next === 'amazon' && (!state.awsCost || state.awsCost.source==='none' && !state.awsCost.err)) {
     state.loadingTab = true; render();
     loadAwsCost().catch((e) => toast((e && e.message) || t('awsLoadFail'), 'err'))
       .finally(() => { state.loadingTab = false; render(); });
@@ -5334,10 +5336,10 @@ async function readAwsCostS3Cache() {
   return o;
 }
 
-async function writeAwsCostS3Cache(payload) {
+async function writeAwsCostS3Cache(payload,live) {
   try {
     const creds = await resolvedCreds();
-    if (!creds || !creds.accessKeyId) return;
+    if (!live() || !creds || !creds.accessKeyId) return;
     const body = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     await putS3Object(creds, {
       bucket: S3_BUCKET, region: COGNITO.region, key: AWS_COST_S3_CACHE_KEY,
@@ -5348,118 +5350,82 @@ async function writeAwsCostS3Cache(payload) {
   }
 }
 
-function applyAwsCostCache(cache, note) {
-  const empty = { totalUsd: 0, byService: [], daily: [] };
-  const monthRange = (cache && cache.monthRange) || awsCostMonthUtcRange();
-  const monthsRange = (cache && cache.monthsRange) || awsCostLastMonthsUtcRange(12);
-  state.awsCost = {
-    monthRange,
-    monthsRange,
-    month: cache && cache.monthRaw ? summarizeAwsCost(cache.monthRaw) : empty,
-    months: cache && cache.monthsRaw ? summarizeAwsCost(cache.monthsRaw) : empty,
-    refreshedAt: (cache && cache.refreshedAt) || new Date().toISOString(),
-    source: 's3',
-    err: note || '',
+function applyAwsCostCache(cache, note, source='s3') {
+  const monthRange=awsCostMonthUtcRange();
+  const usable=raw=>Array.isArray(raw?.ResultsByTime) && !raw.NextPageToken &&
+    raw.ResultsByTime.some(row=>[row.Total,...(row.Groups||[]).map(g=>g.Metrics)].some(m=>{
+      const amt=m?.UnblendedCost?.Amount;
+      return amt!=null && amt!=='' && Number.isFinite(Number(amt));
+    }));
+  const slice=(raw,start,end)=>({ResultsByTime:(raw?.ResultsByTime||[]).filter(r=>
+    r.TimePeriod?.Start>=start && r.TimePeriod.Start<end)});
+  const days=cache?.dailyRaw || cache?.monthRaw;
+  const month=usable(days) ? slice(days,monthRange.start,monthRange.end) : null;
+  if (!usable(month)) return false;
+  state.awsCost={
+    monthRange:cache.monthRange || monthRange,monthsRange:cache.monthsRange,
+    month:summarizeAwsCost(month),daily:summarizeAwsCost(days).daily,
+    months:usable(cache.monthsRaw)?summarizeAwsCost(cache.monthsRaw):null,
+    refreshedAt:cache.refreshedAt || '',source,err:note || '',errMonths:cache.errMonths || '',
   };
+  return true;
 }
 
-async function loadAwsCost(opts = {}) {
-  const force = !!(opts && opts.force);
-  const cacheOnly = !!(opts && opts.cacheOnly);
-  const month = awsCostMonthUtcRange();
-  const months = awsCostLastMonthsUtcRange(12);
-  const empty = { totalUsd: 0, byService: [], daily: [] };
-  const paintEmpty = (src) => {
-    state.awsCost = {
-      monthRange: month, monthsRange: months,
-      month: empty, months: empty,
-      refreshedAt: '', source: src || 'none', err: '',
-    };
-  };
-
-  // 默认：S3 缓存优先，避免每次进 Tab 都打 CE 限流 → 页面假 $0
-  if (!force) {
+async function loadAwsCost({force=false,cacheOnly=false}={}) {
+  const bucket=S3_BUCKET,session=state.session;
+  const live=()=>session===state.session && bucket===S3_BUCKET;
+  const month=awsCostMonthUtcRange(),months=awsCostLastMonthsUtcRange(12);
+  const missing={month:null,months:null,refreshedAt:'',source:'none',err:''};
+  if (state._costRequest?.session===session && state._costRequest.bucket===bucket) {
+    const prev=state._costRequest;
+    if (cacheOnly || !prev.cacheOnly) return prev.promise;
+    await prev.promise;
+    if (!live()) return;
+    if (state._costRequest) return state._costRequest.promise;
+  }
+  const job={session,bucket,cacheOnly};
+  state._costRequest=job;
+  job.promise=(async()=>{
+    let cache;
+    try {cache=await readAwsCostS3Cache();} catch { /* A new region may have no cache yet. */ }
+    if (!live()) return;
+    const fresh=cache?.monthRange?.end===month.end && Date.now()-Date.parse(cache.refreshedAt)<6*3600000;
+    if (!force && (cacheOnly || fresh) && applyAwsCostCache(cache,'')) return;
+    if (cacheOnly) {state.awsCost ||= missing;return;}
     try {
-      const cache = await readAwsCostS3Cache();
-      if (cache) {
-        applyAwsCostCache(cache, '');
-        if (state.tab === 'cloudsub' || state.tab === 'overview') render();
-        return;
+      if (!currentIdToken()) throw Error(t('awsLoadFail'));
+      // One daily query covers all chart windows. Keep the month cards on UTC month-to-date.
+      const start=new Date(Date.parse(month.end)-90*86400000).toISOString().slice(0,10);
+      const dailyRaw=await getAwsCostSummary({start,end:month.end,granularity:'DAILY',bypassCache:force});
+      if (!live()) return;
+      const data={version:2,refreshedAt:new Date().toISOString(),monthRange:month,monthsRange:months,dailyRaw,
+        monthRaw:{ResultsByTime:dailyRaw.ResultsByTime?.filter(r=>r.TimePeriod?.Start>=month.start && r.TimePeriod.Start<month.end)}};
+      if (!applyAwsCostCache(data,'','ce')) throw Error(t('awsEmpty'));
+      if (state.tab==='cloudsub') render();
+      await new Promise(r=>setTimeout(r,2500));
+      if (!live()) return;
+      try {
+        data.monthsRaw=await getAwsCostSummary({...months,granularity:'MONTHLY',bypassCache:force});
+      } catch (e) {
+        data.monthsRaw=cache?.monthsRaw;
+        data.errMonths=isAwsCostRateLimitedError(e)?t('awsRateLimited'):t('awsLoadFail');
       }
-    } catch (e) {
-      const msg = (e && e.message) || String(e);
-      if (!/未登录/.test(msg)) console.warn('[aws-cost] S3 cache miss', msg);
-    }
-  }
-
-  // 总览暖启动：有缓存用缓存，无缓存保持 —，不打 CE、不抛错
-  if (cacheOnly) {
-    if (!state.awsCost) paintEmpty('none');
-    return;
-  }
-
-  if (!currentIdToken()) {
-    paintEmpty('none');
-    return;
-  }
-
-  try {
-    const rawMonth = await getAwsCostSummary({
-      start: month.start, end: month.end, granularity: 'DAILY', bypassCache: force,
-    });
-    let rawMonths = null;
-    await new Promise((r) => setTimeout(r, 2500));
-    try {
-      rawMonths = await getAwsCostSummary({
-        start: months.start, end: months.end, granularity: 'MONTHLY', bypassCache: force,
-      });
-    } catch (e2) {
-      console.warn('[aws-cost] months', (e2 && e2.message) || e2);
-    }
-    const refreshedAt = new Date().toISOString();
-    state.awsCost = {
-      monthRange: month,
-      monthsRange: months,
-      month: summarizeAwsCost(rawMonth),
-      months: rawMonths ? summarizeAwsCost(rawMonths) : ((state.awsCost && state.awsCost.months) || empty),
-      refreshedAt,
-      source: 'ce',
-      err: '',
-      errMonths: rawMonths ? '' : t('awsRateLimited'),
-    };
-    await writeAwsCostS3Cache({
-      version: 1,
-      refreshedAt,
-      monthRange: month,
-      monthsRange: months,
-      monthRaw: rawMonth,
-      monthsRaw: rawMonths || null,
-    });
-    if (state.tab === 'cloudsub' || state.tab === 'overview') render();
-  } catch (e) {
-    console.warn('[aws-cost]', (e && e.message) || e);
-    try {
-      const cache = await readAwsCostS3Cache();
-      if (cache) {
-        const note = isAwsCostRateLimitedError(e)
-          ? t('awsRateLimited')
-          : ((e && e.message) || String(e));
-        applyAwsCostCache(cache, note);
-        if (state.tab === 'cloudsub' || state.tab === 'overview') render();
-        return;
+      if (!live()) return;
+      applyAwsCostCache(data,'','ce');
+      await writeAwsCostS3Cache(data,live);
+    } catch(e) {
+      if (!live()) return;
+      const msg=isAwsCostRateLimitedError(e)?t('awsRateLimited'):e.message===t('awsEmpty')?t('awsEmpty'):t('awsLoadFail');
+      if (!applyAwsCostCache(cache,msg)) {
+        const prev=state.awsCost;
+        state.awsCost={...(prev?.monthRange?.start===month.start?prev:missing),err:msg};
       }
-    } catch (_) {}
-    const nice = isAwsCostRateLimitedError(e) ? t('awsRateLimited') : ((e && e.message) || String(e));
-    state.awsCost = {
-      monthRange: month,
-      monthsRange: months,
-      month: (state.awsCost && state.awsCost.month) || empty,
-      months: (state.awsCost && state.awsCost.months) || empty,
-      refreshedAt: new Date().toISOString(),
-      err: nice,
-    };
-    // 云订阅 Tab 仍可提示；总览暖启动路径不会走到这里
-    throw new Error(nice);
+      throw Error(msg);
+    }
+  })();
+  try {await job.promise;} finally {
+    if (state._costRequest===job) state._costRequest=null;
+    if (live() && ['overview','cloudsub'].includes(state.tab)) render();
   }
 }
 
@@ -5540,7 +5506,8 @@ function viewAws(opts) {
     );
   }
   const a = state.awsCost;
-  const month = (a && a.month) || { totalUsd: 0, byService: [], daily: [] };
+  const hasData=!!a?.month;
+  const month = a?.month || {byService:[],daily:[]};
   const months = (a && a.months) || { totalUsd: 0, byService: [], daily: [] };
   const chartDays = Number(state.awsCostChartDays) || 30;
   const rangeLabel = (a && a.monthRange)
@@ -5555,7 +5522,7 @@ function viewAws(opts) {
   }
   const topOther = other.slice(0, 8);
   const refreshBtn = h('button', {
-    class: 'gbtn btn-sm agora-icon-btn', type: 'button', title: t('refresh'),
+    class: 'gbtn btn-sm agora-icon-btn', type: 'button', title: t('refresh'), disabled:!!state.loadingTab,
     onclick: async () => {
       state.loadingTab = true; render();
       try { await loadAwsCost({ force: true }); toast(t('dataRefreshed')); }
@@ -5569,12 +5536,12 @@ function viewAws(opts) {
     h('span', { class: 'agora-pill muted' }, 'Unblended'),
     h('span', { class: 'spacer' }),
     a && a.refreshedAt
-      ? h('span', { class: 'agora-fresh' }, new Date(a.refreshedAt).toLocaleTimeString())
+      ? h('span', { class: 'agora-fresh' }, (a.source==='s3'?(getLang().startsWith('zh')?'缓存 · ':'Cached · '):'')+new Date(a.refreshedAt).toLocaleString())
       : null,
     refreshBtn,
   );
   return h('div', { class: 'agora-page aws-page' + (embedded ? ' is-embedded' : '') },
-    state._err || (a && a.err) ? h('div', { class: 'admin-msg err' }, state._err || a.err) : null,
+    state._err || (a && a.err) ? h('div', { class: 'admin-msg warn', role:'alert' }, a?.err || state._err) : null,
     embedded ? null : h('header', { class: 'agora-head' },
       h('div', { class: 'agora-head-left' },
         h('div', { class: 'agora-kicker' }, t('awsEyebrow')),
@@ -5590,18 +5557,18 @@ function viewAws(opts) {
       h('div', { class: 'agora-quota-nums' },
         h('div', { class: 'agora-q accent' },
           h('span', { class: 'k' }, t('awsMonthTotal')),
-          h('span', { class: 'v' }, fmtUsd(month.totalUsd || 0)),
+          h('span', { class: 'v' }, hasData?fmtUsd(month.totalUsd):'—'),
           h('span', { class: 'u' }, 'USD'),
         ),
         h('div', { class: 'agora-q' },
           h('span', { class: 'k' }, t('awsFocus')),
-          h('span', { class: 'v' }, fmtUsd(focus.reduce((s, x) => s + x.usd, 0))),
-          h('span', { class: 'u' }, focus.length + ' svc'),
+          h('span', { class: 'v' }, hasData?fmtUsd(focus.reduce((s, x) => s + x.usd, 0)):'—'),
+          h('span', { class: 'u' }, hasData?focus.length + ' svc':''),
         ),
         h('div', { class: 'agora-q' },
           h('span', { class: 'k' }, t('awsOther')),
-          h('span', { class: 'v' }, fmtUsd(other.reduce((s, x) => s + x.usd, 0))),
-          h('span', { class: 'u' }, other.length + ' svc'),
+          h('span', { class: 'v' }, hasData?fmtUsd(other.reduce((s, x) => s + x.usd, 0)):'—'),
+          h('span', { class: 'u' }, hasData?other.length + ' svc':''),
         ),
       ),
       h('p', { class: 'agora-footnote' }, t('awsDisclaimer') + ' · ' + t('awsRefreshHint')),
@@ -5626,7 +5593,7 @@ function viewAws(opts) {
             ),
           ),
         ),
-        awsCostSeriesChart((month.daily || []).slice(-Math.max(1, chartDays)), {
+        awsCostSeriesChart((a?.daily || month.daily || []).slice(-Math.max(1, chartDays)), {
           type: state.awsCostDailyChart || 'line',
           xLabel: (r) => String(r.date || '').slice(5),
         }),
@@ -5663,7 +5630,7 @@ function viewAws(opts) {
           }, t(ik))),
         ),
       ),
-      (a && a.errMonths) ? h('div', { class: 'admin-msg err' }, a.errMonths) : null,
+      (a && a.errMonths) ? h('div', { class: 'admin-msg warn', role:'alert' }, a.errMonths) : null,
       !(months.daily || []).length
         ? h('div', { class: 'agora-empty-chart' }, (a && a.errMonths) ? a.errMonths : t('awsEmpty'))
         : h('div', {},

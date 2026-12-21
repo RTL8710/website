@@ -72,7 +72,7 @@ export function recordVerdict(fleet,c,v) {
   return true;
 }
 
-export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,register,finish,live}) {
+export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,register,finish,live,step=()=>{}}) {
   const version = candidate.packageVersion;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) throw Error('候选版本格式错误');
   const rpc = async (method,params) => {
@@ -81,6 +81,7 @@ export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,re
     if (!live()) throw Error('当前页面或账号已切换');
     return response;
   };
+  step('check');
   const info = await rpc('getLogShipCommand',{logShipService:{}});
   const grant = info?.params?.logShipService;
   if (+info?.status !== 1123 || grant?.otaVerificationVersion !== 1)
@@ -95,7 +96,9 @@ export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,re
     verifyUntil:new Date(now+durationSec*1000).toISOString(),
   };
   receiptKey(c);
-  await register(c); // conditional write must succeed before any device change
+  step('register',c);
+  await register(c);
+  step('arm',c); // conditional write must succeed before any device change
   const control = params=>rpc('setLogShipCommand',{logShipService:{sessionId:c.campaignId,...params}});
   const stop = () => control({action:'stop'}).catch(()=>{}); // scoped, expires independently
   try {
@@ -111,6 +114,7 @@ export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,re
   }
   // An ambiguous transport error must not cancel the grant or trigger a second OTA.
   let resp;
+  step('send',c);
   try {
     resp = await rpc(c.command,{remoteOtaService:{
       upgradeMode:'normal', upgradeType:'AHS', upgradeFileUrl:signed, upgradeDeviceType:'smartRobot',

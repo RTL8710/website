@@ -1874,3 +1874,24 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
 .ops-form textarea{width:100%;resize:vertical}
 .ops-form label{font-size:13px;line-height:1.5}
 .ops-form [role=alert]:empty{display:none}
+
+/* Test OTA progress, shared by the dialog and the campaign list. */
+.ft-row,.ft-device{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ft-device{padding:12px 0;border-block:1px solid var(--border-strong);margin-bottom:16px;overflow-wrap:anywhere}
+.ft-device span,.ft-steps .current{color:var(--accent)}
+.ft-flow{flex:1 1 240px;min-width:0;font-variant-numeric:tabular-nums}
+.ft-body{display:grid;gap:10px;overflow-wrap:anywhere;line-height:1.5}
+.ft-head{color:var(--tone);font-size:16px}
+.ft-body progress{display:block;width:100%;height:8px;appearance:none;accent-color:var(--accent);background:var(--border-strong);border:none;border-radius:8px;overflow:hidden}
+.ft-body progress::-webkit-progress-bar{background:transparent}
+.ft-body progress::-webkit-progress-value{background:var(--accent);border-radius:8px}
+.ft-warning{font-size:14px;color:var(--fw-gold);padding:10px 12px;border-radius:10px;background:color-mix(in srgb,currentColor 8%,transparent)}
+.ft-steps{margin:0;padding:0;display:grid;gap:6px;list-style:none;font-size:14px;color:var(--text-md)}
+.ft-steps li{display:flex;align-items:center;gap:10px}
+.ft-steps span{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;font-size:12px;background:color-mix(in srgb,currentColor 10%,transparent)}
+.ft-steps .done span{color:var(--fw-green)}
+.ft-steps .problem{color:var(--fw-red)}
+.ft-steps .current,.ft-steps .problem{font-weight:650}
+.ft-compact .ft-body{gap:5px}
+.ft-compact .ft-head{font-size:14px}
+.aws-page .admin-msg.warn{color:var(--text-hi);overflow-wrap:anywhere}

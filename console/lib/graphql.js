@@ -617,7 +617,7 @@ const Q_AWS_COST = /* GraphQL */ `
 const AWS_CE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function awsCeCacheKey(start, end, granularity) {
-  return 'aws_ce_v1_' + start + '_' + end + '_' + (granularity || 'DAILY');
+  return 'aws_ce_v2_' + APPSYNC.endpoint + '_' + start + '_' + end + '_' + (granularity || 'DAILY');
 }
 
 function readAwsCeCache(key) {
@@ -666,13 +666,13 @@ export async function getAwsCostSummary({ start, end, granularity = 'DAILY', byp
   const key = awsCeCacheKey(start, end, g);
   if (!bypassCache) {
     const hit = readAwsCeCache(key);
-    if (hit) return hit;
+    if (hit?.ResultsByTime?.length && !hit.NextPageToken) return hit;
   }
   let lastErr;
   for (let i = 0; i < 2; i++) {
     try {
       const body = await fetchAwsCostSummaryOnce({ start, end, granularity: g });
-      writeAwsCeCache(key, body);
+      if (body?.ResultsByTime?.length && !body.NextPageToken) writeAwsCeCache(key, body);
       return body;
     } catch (e) {
       lastErr = e;

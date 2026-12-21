@@ -20,7 +20,7 @@ const hooks = registerHooks({
     return next(specifier,context);
   },
 });
-const {loadFleetState,viewFleet} = await import('../console/admin/admin-fleet.js');
+const {loadFleetState,viewFleet,applyFleetOtaPush,watchTests} = await import('../console/admin/admin-fleet.js');
 hooks.deregister();
 const makeState = (account='ops')=>({session:{account},fleetFaultCatalog:[{code:'A'}]});
 const index = (id='ops')=>Buffer.from(JSON.stringify({
@@ -395,6 +395,25 @@ test('standalone test uses the exact selected package, registers before arming a
     assert.equal(cmd.upgradeOther,campaign.campaignId);
     assert.equal(new URL(cmd.upgradeFileUrl).pathname,'/'+objectKey);
     assert.equal(state.fleet.verdicts.length,0);
+    assert.match(render(state),/后台跟踪/);
+    const push=(uuid,status,progress)=>applyFleetOtaPush(state,{deviceUuid:uuid,method:'updateRemoteOtaStatusCommand',
+      params:{remoteOtaStatus:{status,progress}}});
+    push('another',4,64);
+    assert.doesNotMatch(render(state),/64%/);
+    push('robot',4,64);
+    assert.match(render(state),/64%/);
+    click('后台跟踪');
+    assert.match(render(state),/64%/);
+    click('查看进度');
+    push('robot',2,43);
+    push('robot',4,96);
+    assert.match(render(state),/43%/);
+    assert.doesNotMatch(render(state),/96%/);
+    push('robot',6,100);
+    assert.match(render(state),/重启与试运行/);
+    assert.equal(state.fleet.verdicts.length,0);
+    assert.equal(calls.length,3);
+    assert.equal(writes.length,1);
     assert.doesNotMatch(render(state),/下发到测试机/);
   } finally {
     await state.fleetRequest.otaDone;
@@ -611,4 +630,72 @@ test('ledger errors block automated intake without blocking diagnostics',async()
     assert.equal(state.fleetRequest.opsError,true);
     assert.match(renderDiagnostics(state),/ALLOWED/);
   } finally {delete globalThis.readOpsFixture;}
+});
+
+test('offline preflight stays visible in dialog and does not register or dispatch',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  state.tab='fleet';
+  state.fleet.allowlists.device=[{id:'robot',role:'test'}];
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',
+    objectKey:'public/diagnostics/fleet-candidates/1.3.4/pkg.tar.gz'}];
+  const calls=[];
+  globalThis.testCommand=async (_,method)=>{calls.push(method);throw Error('IoT 应答超时: getLogShipCommand');};
+  try {
+    click('升级管理');click('下发到测试机');await click('下发测试升级');
+    assert.match(render(state),/设备.*超时/);
+    assert.match(render(state),/未发送升级命令/);
+    assert.deepEqual(calls,['getLogShipCommand']);
+    assert.equal(writes.length,0);
+  } finally {delete globalThis.testCommand;}
+});
+
+test('a progress dialog never blocks receipt verification, view after reload does not resend',async()=>{
+  const c={campaignId:'fleet-'+'b'.repeat(32),state:'OTA_TEST',verificationVersion:1,uuid:'robot',deviceId:'robot',
+    createdAt:new Date(0).toISOString(),verifyUntil:new Date(1800000).toISOString(),packageVersion:'1.3.4'};
+  const state={...makeState(),tab:'fleet',fleetModal:{type:'progress',track:{id:c.campaignId,restored:true,deviceId:'robot',version:'1.3.4'}}};
+  const data={...JSON.parse(index()),campaigns:[c]};
+  const batch=gzipSync(JSON.stringify({schema:'device-log-batch/v1',deviceId:c.uuid,reason:'post_ota',sessionId:c.campaignId,
+    campaignId:c.campaignId,candidateVersion:c.packageVersion,firmwareVersion:c.packageVersion,bootAttempts:1,
+    otaResult:'confirmed',resultAt:125,events:[],diagnosis:{faults:[]}}));
+  globalThis.readIndex=async o=>{
+    if (o.key.endsWith('.gz')) return batch;
+    o.onETag('"original"');return Buffer.from(JSON.stringify(data));
+  };
+  globalThis.writeIndex=async()=>({etag:'"saved"'});
+  globalThis.listTest=async o=>({items:[{key:o.prefix,size:batch.length}]});
+  await loadFleetState(state);
+  await state.fleetRequest.otaDone;
+  clearTimeout(state.fleetRequest.otaTimer);
+  assert.match(render(state),/升级成功 · 已转正/);
+  assert.match(render(state),/02:05/);
+  globalThis.listTest=async()=>({items:[]});
+});
+
+test('lost OTA response is ambiguous, the UI keeps tracking and never repeats the command',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  state.tab='fleet';
+  state.fleet.allowlists.device=[{id:'robot',role:'test'}];
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',
+    objectKey:'public/diagnostics/fleet-candidates/1.3.4/pkg.tar.gz'}];
+  const calls=[];
+  globalThis.listTest=async()=>({items:[]});
+  globalThis.testCommand=async (_,method,p)=>{
+    calls.push(method);
+    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off'}}};
+    if (method==='setLogShipCommand') return {status:1124,params:{logShipService:{
+      ...p.logShipService,accepted:true,remainingSec:1800}}};
+    throw Error('timeout');
+  };
+  try {
+    click('升级管理');click('下发到测试机');await click('下发测试升级');
+    assert.match(render(state),/未收到下发应答/);
+    click('后台跟踪');click('查看进度');click('核查回执');
+    await state.fleetRequest.otaDone;
+    assert.match(render(state),/请勿重复下发/);
+    assert.equal(writes.length,1);
+    assert.deepEqual(calls,['getLogShipCommand','setLogShipCommand','setRemoteOtaServiceCommand']);
+  }finally{
+    clearTimeout(state.fleetRequest.otaTimer);
+    delete globalThis.testCommand;
+  }
 });

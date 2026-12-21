@@ -1,7 +1,7 @@
 import { h } from '../lib/ui.js';
 import { COGNITO, S3_BUCKET } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
-import { sendCommand } from '../lib/iot-rpc.js';
+import { sendCommand } from '../lib/iot-rpc.js?v=20261221q';
 import { listS3Objects, getS3Object } from '../lib/sigv4.js';
 import { getLang } from './i18n.js';
 import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221m';

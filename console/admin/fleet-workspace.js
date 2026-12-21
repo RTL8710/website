@@ -199,6 +199,7 @@ export function workspace(ctx) {
       h('div',{class:'fw-track'},muted(tr('任务已登记','Registered')),
         v?.receipt ? muted(tr('已收到回执','Receipt received')) : null,
         muted(v?.summary || (pending && c.verifyUntil ? tr('等待回执，验证截至 ','Waiting for receipt until ')+fmtTime(c.verifyUntil):status))),
+      c.verificationVersion===1 ? ctx.transfer(c,v) : null,
       v?.firmwareVersion ? muted(tr('实际版本 ','Installed ')+v.firmwareVersion+' · '+tr('启动次数 ','Boots ')+v.bootAttempts) : null,
       v?.crashDetected ? badge(tr('检出崩溃信号','Crash detected'),'issue') : null,
       raw({campaign:c,verdict:v}));
