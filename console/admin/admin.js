@@ -1051,6 +1051,10 @@ async function loadRecords(opts) {
   state.recordsLite = false;
 }
 
+// 缓存只用于首屏展示。总览和自升级共用启动时的登录恢复，避免重复请求 Cognito。
+let restoringSession = null;
+let tabLoadId = 0;
+
 async function refreshOverviewSecondary() {
   // 总览只要数量感：少页即可；完整列表进「云录像」Tab 再拉
   try {
@@ -1066,6 +1070,8 @@ async function refreshOverviewSecondary() {
     state.recordsLite = true;
   } catch (_) { if (!state.records) state.records = []; }
   if (state.tab === 'overview') render();
+  if (restoringSession) await restoringSession;
+  if (!state.session) return;
   try { await loadDiagLogs(); } catch (_) { if (!state.diagLogs) state.diagLogs = []; }
   persistAdminSnap();
   if (state.tab === 'overview' || state.tab === 'logs') render();
@@ -1075,10 +1081,10 @@ async function loadTab(id) {
   ensureDataRegionFresh();
   state.loadingTab = true;
   state._err = '';
-  // Start reading permissions before painting. The user/device directories only enrich selectors.
-  const fleetLoad = id === 'fleet' ? loadFleetState(state, () => {
-    if (state.tab === 'fleet') render();
-  }) : null;
+  const loadId = ++tabLoadId;
+  if (id === 'fleet') {
+    state.fleet = state.fleetRequest = state.fleetError = null;
+  }
   render();
   try {
     if (id === 'overview') {
@@ -1089,19 +1095,15 @@ async function loadTab(id) {
     else if (id === 'records') { await ensure('devices'); await ensure('records'); }
     else if (id === 'ota') { await ensure('devices'); await ensure('packages'); }
     else if (id === 'fleet') {
-      const request = state.fleetRequest;
-      const enrich = async (key, fetchList) => {
-        if (state[key]) return;
-        try {
-          const rows = await fetchList();
-          if (request !== state.fleetRequest || !state.session) return;
-          state[key] = rows;
-          if (state.tab === 'fleet' && state.fleet) render();
-        } catch (_) { /* The index can supply device IDs even without the directory. */ }
-      };
-      void enrich('users',listAllUsers);
-      void enrich('devices',listAllDevices);
-      await fleetLoad;
+      if (restoringSession) await restoringSession;
+      const session = state.session;
+      const active = () => session && session === state.session && state.tab === 'fleet' && loadId === tabLoadId;
+      if (!active()) return;
+      try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
+      if (!active()) return;
+      try { await ensure('devices'); } catch (_) { if (!state.devices) state.devices = []; }
+      if (!active()) return;
+      await loadFleetState(state, () => { if (active()) render(); });
     } else if (id === 'logs') {
       try { await ensure('users'); } catch (_) { if (!state.users) state.users = []; }
       await ensure('diagLogs');
@@ -1131,9 +1133,11 @@ async function loadTab(id) {
     state._err = (e && e.message) || String(e);
     toast(state._err, 'err');
   } finally {
-    state.loadingTab = false;
     if (id === 'overview') state.overviewSyncing = false;
-    render();
+    if (id !== 'fleet' || loadId === tabLoadId) {
+      state.loadingTab = false;
+      render();
+    }
   }
 }
 
@@ -7142,6 +7146,7 @@ function viewPay() {
 }
 
 function render() {
+  if (!state.session) return;
   let body;
   if (state.tab === 'overview') body = viewOverview();
   else if (state.tab === 'users') body = viewUsers();
@@ -7343,8 +7348,10 @@ function viewLogin(preErr) {
   }
   // 兜底：登录页或异常时不无限遮罩
   setTimeout(() => dismissAdminBoot(), 12000);
-  let session = null;
-  try { session = await restoreSession(); } catch (_) {}
+  restoringSession = restoreSession().catch(() => null);
+  const session = await restoringSession;
+  restoringSession = null;
+  if (paint && state.session !== paint) return;
   if (!session || !session.userRow) {
     if (state.session) {
       state.session = null;
@@ -7362,10 +7369,6 @@ function viewLogin(preErr) {
   persistAdminSession(session);
   const already = state.tab === 'overview' && (state.users || state.devices || state.packages || state.loadingTab);
   state.session = session;
-  if (state.tab === 'fleet' && paint && (paint.account !== session.account || state.fleetError === 'login')) {
-    await loadTab('fleet');
-    return;
-  }
   if (!already && !paint) {
     hydrateAdminSnap();
     state.dataRegion = getRegion();
