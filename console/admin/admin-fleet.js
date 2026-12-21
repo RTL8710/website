@@ -12,7 +12,7 @@ import { putS3Object, presignS3Get, getS3Object } from '../lib/sigv4.js';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221a';
+import { diagnostics } from './admin-diagnostics.js?v=20261221b';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -807,7 +807,6 @@ export function viewFleet(state, api) {
       h('h1', {}, label('fleetHeroTitle', '设备自升级')),
       h('div', { class: 'logs-hero-sub' }, label('fleetHeroSub', '设备出现问题时，这里告诉你下一步该点哪个按钮。每件事只有一个主按钮。')),
       h('div', { class: 'logs-hero-meta' },
-        chip(brainText, fleet.brainPresent ? '#22c55e' : '#f59e0b'),
         fleet.mode === 'paused' ? chip(label('fleetPausedNotice', '已暂停：不会下发新的测试升级'), '#ef4444') : null,
         canAct ? null : chip(label('fleetReadonly', '只读：你不在人员白名单内'), '#ef4444'),
       ),
@@ -1048,6 +1047,7 @@ export function viewFleet(state, api) {
   let advBody = [];
   if (advTab === 'settings') {
     advBody = [
+      chip(brainText, fleet.brainPresent ? '#22c55e' : '#f59e0b'),
       groupTitle(label('fleetModeTitle', '运行模式与操作'), null),
       h('div', { class: 'logs-dock', style: { padding: '0 0 6px' } },
         modeSeg,

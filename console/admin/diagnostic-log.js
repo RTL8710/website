@@ -49,28 +49,93 @@ export function matchesRequest(row, id) {
     /^[a-f0-9]{16}\.json\.gz$/.test(row.key.split('-manual-' + id + '-').pop());
 }
 
-export function summarize(batch, catalog) {
-  const counts = {errors:0, warnings:0}, codes = new Set();
+const ranks = {critical:4,error:3,warn:2,info:1};
+const rulesCache = new WeakMap();
+function catalogRules(catalog) {
+  if (!Array.isArray(catalog)) return [];
+  if (rulesCache.has(catalog)) return rulesCache.get(catalog);
   const rules = [];
-  for (const f of catalog || []) {
-    if (!f.code || f.detect?.healthCounter || f.code === 'HEALTHY') continue;
+  for (const f of catalog) {
+    if (!f.code || f.code === 'HEALTHY') continue;
+    // healthCounter and logRegex are independent signals in the device catalog.
     for (const key of ['logRegex','logRegexAnyLevel']) {
       const exp = f.detect?.[key];
       if (typeof exp !== 'string' || !exp) continue;
-      try { rules.push({code:f.code, regex:new RegExp(exp,'i'), any:key.endsWith('AnyLevel')}); }
-      catch (_) { /* unsupported catalog syntax */ }
+      try { rules.push({code:f.code,severity:f.severity,regex:new RegExp(exp,'i'),any:key.endsWith('AnyLevel')}); }
+      catch (_) { /* Skip non-JS expressions. */ }
+    }
+  }
+  rulesCache.set(catalog,rules);
+  return rules;
+}
+
+export function isNoise(message) {
+  return message.includes('[RSS_FN]') ||
+    (message.includes('SdCardService.cpp:') && message.includes('File deleted successfully:'));
+}
+
+export function summarize(batch,catalog) {
+  const faults = new Map(), rules = catalogRules(catalog);
+  let errors = 0, warnings = 0, ignored = 0;
+  const diag = batch.diagnosis?.version === 1 ? batch.diagnosis : null;
+  if (Array.isArray(diag?.faults)) {
+    for (const f of diag.faults.slice(0,64)) {
+      if (typeof f?.code !== 'string' || !/^[A-Z0-9_]{1,72}$/.test(f.code) ||
+          !Object.hasOwn(ranks,f.severity) || !Number.isSafeInteger(f.count) || f.count < 1 ||
+          !Number.isSafeInteger(f.firstSeenAt) || !Number.isSafeInteger(f.updatedAt) ||
+          f.firstSeenAt <= 0 || f.firstSeenAt > f.updatedAt || f.updatedAt > 8640000000000) continue;
+      faults.set(f.code,{code:f.code,count:f.count,severity:f.severity,first:f.firstSeenAt*1000,
+        last:f.updatedAt*1000,source:'device'});
     }
   }
   for (const e of batch.events) {
-    if (e.message.includes('[RSS_FN]')) continue;
+    if (isNoise(e.message)) { ignored++; continue; }
     const level = String(e.level).toUpperCase();
     const error = ['ERROR','CRITICAL','FATAL'].includes(level);
     const warn = ['WARN','WARNING'].includes(level);
-    if (error) counts.errors++;
-    if (warn) counts.warnings++;
+    const n = Number.isSafeInteger(e.count) && e.count > 0 ? e.count : 1;
+    if (error) errors += n;
+    if (warn) warnings += n;
+    const matched = new Set();
     for (const rule of rules) {
-      if ((error || warn || rule.any) && rule.regex.test(e.message.slice(0,1024))) codes.add(rule.code);
+      if (!(error || warn || rule.any) || matched.has(rule.code) ||
+          faults.get(rule.code)?.source === 'device' || !rule.regex.test(e.message.slice(0,1024))) continue;
+      matched.add(rule.code);
+      const f = faults.get(rule.code) || {code:rule.code,count:0,source:'browser',
+        severity:rule.severity || (error?'error':'warn')};
+      f.count += n;
+      const stamp = Date.parse(e.ts);
+      if (Number.isFinite(stamp)) {
+        f.first = Math.min(f.first ?? stamp,stamp);
+        f.last = Math.max(f.last ?? stamp,stamp);
+      }
+      faults.set(rule.code,f);
     }
   }
-  return {...counts, codes:[...codes]};
+  const findings = [...faults.values()].sort((a,b)=>ranks[b.severity]-ranks[a.severity] || b.count-a.count);
+  return {errors,warnings,ignored,findings,codes:findings.map(f=>f.code),health:diag?.health || null};
+}
+
+export function logReason(item) {
+  return item.key.split('/').pop().match(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-(timer|trigger|manual|post_ota)-/)?.[1] || '';
+}
+
+// Dates use the operator's local calendar, just like the displayed S3 timestamps.
+export function filterHistory(rows, index, {from='',until='',reason='',code=''}) {
+  const matches = [], unknown = [];
+  const query = code.trim().toUpperCase();
+  for (const item of rows) {
+    const stamp = new Date(item.lastModified);
+    const day = [stamp.getFullYear(),String(stamp.getMonth()+1).padStart(2,'0'),
+      String(stamp.getDate()).padStart(2,'0')].join('-');
+    if ((from && day < from) || (until && day > until)) continue;
+    const entry = index.get(item.key);
+    const why = entry?.reason || logReason(item);
+    if (reason && why && why !== reason) continue;
+    if (!entry && (query || (reason && !why))) { unknown.push(item); continue; }
+    if (reason && why !== reason) continue;
+    if (query && !entry.codes.some(c=>c.includes(query))) continue;
+    matches.push(item);
+  }
+  return {matches,unknown};
 }
