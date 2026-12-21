@@ -202,7 +202,7 @@ function hydrateAdminSnap() {
     if (s.packages) state.packages = s.packages;
     if (s.records) state.records = s.records;
     if (s.recordsMeta) state.recordsMeta = s.recordsMeta;
-    if (s.diagLogs) state.diagLogs = s.diagLogs;
+    if (Array.isArray(s.diagLogs)) state.diagLogs = s.diagLogs.filter(row=>isSupportLog(row?.key));
     if (s.diagLogsMeta) state.diagLogsMeta = s.diagLogsMeta;
     state.dataRegion = getRegion();
     return true;
@@ -3628,6 +3628,17 @@ function isDiagSupportCode(s) {
   return /^[A-HJ-NP-Z2-9]{8}$/.test(String(s || ''));
 }
 
+// The diagnostics root also holds firmware, OTA receipts and the fleet index.
+// Apply the same allowlist at every I/O boundary, including restored selections.
+function isSupportLog(key) {
+  if (typeof key!=='string' || !key.startsWith(DIAG_PREFIX)) return false;
+  const parts=key.slice(DIAG_PREFIX.length).split('/');
+  if (parts.some(p=>!p || p==='.' || p==='..') || !isDiagSupportCode(parts.at(-2))) return false;
+  if (parts[0]==='app') return parts.length===4;
+  if (parts[0]==='device') return parts.length===5 || parts.length===6;
+  return parts.length===3 && !parts[0].startsWith('fleet-');
+}
+
 function parseDiagKey(key) {
   // New:
   //   public/diagnostics/app/{userId}/{code}/{file}
@@ -3705,10 +3716,10 @@ async function loadDiagLogs(opts) {
     region: COGNITO.region,
     prefix: DIAG_PREFIX,
     continuationToken: token || undefined,
-    maxKeys: 200,
+    maxKeys: 1000,
   });
   const mapped = (res.items || [])
-    .filter((it) => it.key && !it.key.endsWith('/'))
+    .filter(it=>isSupportLog(it.key))
     .map((it) => {
       const meta = parseDiagKey(it.key);
       return Object.assign({}, it, meta);
@@ -3916,6 +3927,7 @@ async function unzipDiagPack(buf) {
 }
 
 async function openDiagLogView(item) {
+  if (!isSupportLog(item?.key)) throw Error('Invalid support log path');
   const key = item && item.key;
   if (!key) return;
   const cached = DIAG_ZIP_CACHE.get(key);
@@ -4122,6 +4134,7 @@ function saveBlobAs(buf, name) {
 }
 
 async function downloadDiagLog(item) {
+  if (!isSupportLog(item?.key)) throw Error('Invalid support log path');
   try {
     const creds = await resolvedCreds();
     const buf = await getS3Object(creds, { bucket: S3_BUCKET, region: COGNITO.region, key: item.key });
@@ -4156,12 +4169,13 @@ function setLogsSelectedMany(keys, on) {
   state.logsSelected = next;
 }
 async function deleteOneDiagLog(item, creds) {
+  if (!isSupportLog(item?.key)) throw Error('Invalid support log path');
   await deleteS3Object(creds, { bucket: S3_BUCKET, region: COGNITO.region, key: item.key });
   DIAG_ZIP_CACHE.delete(item.key);
   if (state.logView && state.logView.key === item.key) state.logView = null;
 }
 function askDeleteDiagLogs(items) {
-  const list = (items || []).filter((x) => x && x.key);
+  const list = (items || []).filter(x=>isSupportLog(x?.key));
   if (!list.length) { toast(t('logsBatchNone'), 'err'); return; }
   const preview = list.slice(0, 8).map((item) =>
     `${item.supportCode || item.code || shortId(item.key)} · ${item.fileName || item.key}`
