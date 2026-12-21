@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
 
 const mocks = {
   '../config.js': "export const COGNITO={region:'test'}, S3_BUCKET='fixture'",
-  '../lib/auth.js': "export const resolvedCreds=async()=>({accessKeyId:'mock'})",
+  '../lib/auth.js': "export const currentIdToken=()=>null, resolvedCreds=async()=>({accessKeyId:'mock'})",
   '../lib/sigv4.js': 'export const getS3Object=(_,o)=>o.key.endsWith("/operations.json")?(globalThis.readOpsFixture?.(o)??Promise.reject(Error("S3 GET 404: NoSuchKey"))):globalThis.readIndex(o), listS3Objects=(_,o)=>o.prefix?.endsWith("/operations.json")?{items:globalThis.readOpsFixture?[{key:o.prefix}]:[]}:globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=(_,url)=>url+"?X-Amz-Signature=mock"',
   '../lib/iot-rpc.js': 'export const sendCommand=(...args)=>globalThis.testCommand(...args)',
   '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}})',
@@ -431,7 +431,9 @@ test('opening task center reads bound device diagnosis once, no automatic AI, AI
   assert.equal(puts,1);
   const {click}=uploadFixture(state,{render(){},toast(){}});
   click('查看详情');
-  await click('请求 AI 深度分析');
+  assert.match(render(state),/云端 AI 尚未启用/);
+  assert.equal(data.jobs.length,1);
+  await click('提交离线分析请求');
   assert.equal(data.jobs.length,2);
   assert.equal(data.jobs[1].parentReportId,data.reports[0].reportId);
   assert.equal(data.jobs[1].objectKey,row.key);

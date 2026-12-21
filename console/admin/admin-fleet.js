@@ -1,3 +1,4 @@
+import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
 import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
 import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
 import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
@@ -9,7 +10,7 @@ import { workspace } from './fleet-workspace.js?v=20261221n';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
-import { resolvedCreds } from '../lib/auth.js';
+import { resolvedCreds, currentIdToken } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
 import { filenameVersion, packageManifest } from './fleet-package.js?v=20261221h';
 import { dispatchTest, checkReceipt, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261221l';
@@ -465,7 +466,35 @@ function section(title, ...kids) {
     ...kids);
 }
 
-function reportModal(r, { state, panels, close, approve, requestAI, ai }) {
+function cloudAnalysis(request,report,live,zh) {
+  const t=(cn,en)=>zh?cn:en;
+  if (!cloudEnabled(request.region)) return h('div',{class:'fw-muted'},
+    t('云端 AI 尚未启用。查看报告不会调用模型。','Cloud AI is disabled. Viewing reports never calls a model.'));
+  const output=h('div',{'aria-live':'polite',style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}});
+  const run=btn(t('请求云端 AI 分析','Request cloud analysis'),async()=>{
+    if (run.disabled || !live()) return;
+    run.disabled=true;
+    try {
+      const result=await analyzeOnce({request,report,live,confirm:()=>window.confirm(t(
+        '将使用东京区模型分析脱敏故障指标，可能产生费用。仅供人工参考，是否继续？',
+        'Analyze redacted metrics in Tokyo? This may incur charges. Review the results manually.')),
+        token:()=>{output.textContent=t('正在分析…','Analyzing…');return currentIdToken();}});
+      if (!result || !live()) return;
+      output.replaceChildren(h('p',{class:'fw-muted'},t('以下为模型建议，请人工核实。','Model suggestions require review.')),
+        ...[['cause','可能原因'],['evidence','判断依据'],['steps','排查步骤'],['verification','验证办法']].map(([k,title])=>
+          h('div',{},h('strong',{},t(title,k)+' · '),result[k])));
+    } catch(e) {
+      if (!live()) return;
+      const msg={'401':'登录过期，请重新登录','403':'没有分析权限','404':'未找到匹配的报告',
+        '409':'服务暂停或请求仍在处理中，请稍后核对','422':'诊断数据不符合分析要求','429':'分析已达限额',
+        '502':'模型未返回有效结果','503':'分析服务尚不可用'};
+      output.textContent=t(msg[e.message]||'未确认分析结果，请稍后重试','Analysis unavailable. Check access, quota or service status.');
+    } finally {run.disabled=false;}
+  });
+  return h('div',{},run,output);
+}
+
+function reportModal(r, { state, panels, close, approve, requestAI, ai, cloud }) {
   const findings = r.findings || [];
   const actions = r.actions || [];
   const proposed = r.proposedCodes || [];
@@ -522,8 +551,11 @@ function reportModal(r, { state, panels, close, approve, requestAI, ai }) {
         label('fleetDecidedBy', '审批'), ': ', r.approvedBy || '—', ' · ', fmtTime(r.approvedAt)) : null,
 
       ...panels,
-      ai ? section('AI 深度分析', h('div',{},ai.result || ({WAITING_BRAIN:'已请求，等待人工分析服务接单',ANALYZE:'分析中',AI_FAILED:'分析未完成，请重新请求'})[ai.state] || ai.state)) : null,
-      requestAI ? btn('请求 AI 深度分析',requestAI) : null,
+      cloud,
+      ai ? section('离线分析队列', h('div',{},ai.result || ({WAITING_BRAIN:'已请求，等待人工分析服务接单',ANALYZE:'分析中',AI_FAILED:'分析未完成，请重新请求'})[ai.state] || ai.state)) : null,
+      requestAI ? h('details',{},h('summary',{},'离线分析队列'),
+        h('p',{class:'fw-muted'},'仅登记请求，需要独立分析服务接单。未运行时将保持排队。'),
+        btn('提交离线分析请求',requestAI)) : null,
       r.summary ? section(label('fleetSummary', '结论摘要'),
         h('div', { style: { lineHeight: 1.6, fontSize: '13.5px' } }, r.summary)) : null,
 
@@ -1285,7 +1317,7 @@ export function viewFleet(state, api) {
   const settings = () => h('div',{class:'fw-stack'},
     h('section',{class:'glass fw-panel'},
       h('div',{class:'fw-between'},h('h3',{},label('fleetModeTitle','运行模式与操作')),modeSeg),
-      h('div',{class:'fw-muted'},zh?'任务中心直接读取设备自诊断。AI 仅在报告详情中手动请求，需分析服务接单。':'Tasks use device results. AI requires an explicit request and an available worker.')),
+      h('div',{class:'fw-muted'},zh?'任务中心直接读取设备自诊断。AI 仅在报告详情中手动请求，离线队列需要分析服务接单。':'Tasks use device results. AI requires an explicit request and an available worker.')),
     policyPanel(fleet.taskPolicy,zh,canAct?saveRules:null,codeOptions),
     h('div',{class:'fw-settings'},
       allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
@@ -1328,6 +1360,10 @@ export function viewFleet(state, api) {
   return h('div', { class: 'logs-page fleet-page' },
     viewing ? reportModal(viewing, { state, panels,
       close: () => { state.fleetReportView = null; api.render(); },
+      cloud:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused'
+        ? cloudAnalysis(request,viewing,()=>currentRequest(state,request) && state.fleet===fleet &&
+          state.fleetReportView===viewing.reportId && !request.stale && fleet.mode!=='paused' &&
+          personCanAct(fleet,actor),zh) : null,
       ai, requestAI:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused' &&
         (!ai || ai.state==='AI_FAILED') ? ()=>requestAnalysis(viewing) : null,
       approve: canAct ? (d) => approve(viewing, d) : null,
