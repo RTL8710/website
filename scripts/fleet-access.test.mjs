@@ -104,3 +104,37 @@ test('reopening fleet conditionally writes timeout once and never displays a con
   assert.equal(writes,2);
   delete globalThis.document;
 });
+
+test('replace a staged candidate without dispatching or changing the approved report',async()=>{
+  const state=makeState();
+  const data={...JSON.parse(index()),reports:[{reportId:'r1',status:'APPROVED'}],
+    candidates:[{reportId:'r1',packageVersion:'1.3.1',objectKey:'old'}],campaigns:[]};
+  globalThis.readIndex=async o=>{o.onETag('"prior"');return Buffer.from(JSON.stringify(data));};
+  const writes=[];
+  globalThis.writeIndex=async o=>{writes.push(o);return {etag:'"new"'};};
+  await loadFleetState(state);
+  const api={render(){},toast(){}};
+  const button=(node,name)=>{
+    if (node?.tag==='button' && node.kids.includes(name)) return node;
+    return (node?.kids||[]).map(child=>button(child,name)).find(Boolean);
+  };
+  const click=name=>button(viewFleet(state,api),name).props.onclick();
+  click('更换候选包');
+  assert.equal(state.fleetModal.reportId,'r1');
+  const draft=state.fleetUploadDraft;
+  draft.version='1.3.2';
+  draft.file={name:'robot_system_v1.3.2_test.tar.gz'};
+  await click('上传');
+  assert.equal(writes.length,0);
+  draft.file={name:'robot_system_v1.3.2.tar.gz'};
+  await click('上传');
+  assert.equal(writes.length,2);
+  assert.equal(writes[1].ifMatch,'"prior"');
+  const saved=JSON.parse(await writes[1].body.text());
+  assert.deepEqual(saved.reports,data.reports);
+  assert.equal(saved.campaigns.length,0);
+  assert.equal(saved.candidates.at(-1).packageVersion,'1.3.2');
+  assert.match(render(state),/修复包 1.3.2 已就绪/);
+  state.fleet.campaigns.push({reportId:'r1',state:'OTA_TEST'});
+  assert.doesNotMatch(render(state),/更换候选包/);
+});

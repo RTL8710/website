@@ -672,6 +672,8 @@ export function viewFleet(state, api) {
     }
     const creds = await resolvedCreds();
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) throw Error('候选版本格式错误');
+    if (/^v[0-9]/i.test(version)) throw Error('请填写固件实际版本号，例如 1.3.2，无需文件名前缀 v');
+    if (/_test\.tar\.gz$/i.test(file.name)) throw Error('所选文件是测试报告，请选择固件包');
     // A retry of the same version must not replace an in-flight download.
     const key = CAND_PREFIX + version + '/' + crypto.randomUUID() + '-' + file.name;
     await putS3Object(creds, {
@@ -827,6 +829,7 @@ export function viewFleet(state, api) {
     } else if (st.key === 'ready') {
       const cand = candidates.filter((c) => c.reportId === r.reportId).pop();
       side.push(btn(label('fleetDispatchTest', '下发到测试机'), () => openDispatch(r, cand), { class: 'gbtn btn-sm primary' }));
+      if (canAct) side.push(btn(getLang().startsWith('zh') ? '更换候选包' : 'Replace candidate', () => openUpload(r)));
     }
     side.push(btn(label('fleetView', '查看详情'), () => openReport(r)));
     return itemCard({
@@ -869,6 +872,9 @@ export function viewFleet(state, api) {
       [
         h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
           label('fleetUploadHint', '对应报告 ') + (state.fleetModal.reportId || '') + label('fleetUploadHint2', '。只保存为候选包，不会推送给正式设备。')),
+        metaText(getLang().startsWith('zh')
+          ? '填写包内版本号（如 1.3.2）。上传成功后使用新候选包，仍需手动下发。'
+          : 'Enter the manifest version (e.g. 1.3.2). Uploading a candidate does not dispatch it.'),
         field(h('input', {
           placeholder: label('fleetVersionPh', '版本号，例如 1.2.15-fix1'),
           value: d.version || '',
