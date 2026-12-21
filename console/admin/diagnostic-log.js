@@ -117,6 +117,7 @@ export function summarize(batch,catalog) {
 }
 
 export function logReason(item) {
+  if (/\/post_ota-fleet-[0-9a-f]{32}\.json\.gz$/.test(item.key)) return 'post_ota';
   return item.key.split('/').pop().match(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-(timer|trigger|manual|post_ota)-/)?.[1] || '';
 }
 

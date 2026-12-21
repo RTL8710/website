@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
 const mocks = {
   '../config.js': "export const COGNITO={region:'test'}, S3_BUCKET='fixture'",
   '../lib/auth.js': "export const resolvedCreds=async()=>({accessKeyId:'mock'})",
-  '../lib/sigv4.js': 'export const getS3Object=()=>globalThis.readIndex(), putS3Object=null, presignS3Get=null',
+  '../lib/sigv4.js': 'export const getS3Object=(_,o)=>globalThis.readIndex(o), listS3Objects=(_,o)=>globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=null',
   '../lib/iot-rpc.js': 'export const sendCommand=null',
   '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids})',
   './i18n.js': "export const getLang=()=> 'zh', t=k=>k",
@@ -74,4 +74,33 @@ test('a late response cannot override a newer refresh or authorize another accou
   assert.match(render(state),/DENIED/);
   state.session={account:'someone-else'};
   assert.doesNotMatch(render(state),/ALLOWED/);
+});
+
+test('reopening fleet conditionally writes timeout once and never displays a conflicted verdict',async()=>{
+  globalThis.document={hidden:false};
+  const c={campaignId:'fleet-'+'a'.repeat(32),state:'OTA_TEST',verificationVersion:1,uuid:'robot',deviceId:'robot',
+    createdAt:new Date(0).toISOString(),verifyUntil:new Date(1800000).toISOString(),packageVersion:'1.2.15'};
+  const data={...JSON.parse(index()),campaigns:[c]};
+  let writes=0;
+  globalThis.readIndex=async o=>{o.onETag('"original"');return Buffer.from(JSON.stringify(data));};
+  globalThis.listTest=async()=>({items:[]});
+  for (const conflict of [true,false]) {
+    const state={...makeState(),tab:'fleet'};
+    const rendered=Promise.withResolvers();
+    globalThis.writeIndex=async o=>{
+      writes++;
+      assert.equal(o.ifMatch,'"original"');
+      assert.equal(JSON.parse(await o.body.text()).verdicts[0].outcome,'timeout');
+      if (conflict) throw Error('S3 PUT 412: stale');
+      return {etag:'"next"'};
+    };
+    await loadFleetState(state,()=>rendered.resolve());
+    await rendered.promise;
+    assert.equal(state.fleet.verdicts.length,conflict?0:1);
+    assert.equal(state.fleetRequest.etag,conflict?'"original"':'"next"');
+    assert.match(render(state),conflict?/状态冲突/:/验证超时/);
+    assert.doesNotMatch(render(state),/一切正常/);
+  }
+  assert.equal(writes,2);
+  delete globalThis.document;
 });

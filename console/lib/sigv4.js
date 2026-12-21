@@ -137,7 +137,7 @@ export async function sigv4PostBinary(creds, { host, path, service, region, body
 
 // S3 PUT（Identity 临时凭证 + SigV4 header）。body 为 Blob/ArrayBuffer/File。
 // 大文件用 UNSIGNED-PAYLOAD，避免浏览器整包哈希。
-export function putS3Object(creds, { bucket, region, key, body, contentType, onProgress }) {
+export function putS3Object(creds, { bucket, region, key, body, contentType, onProgress, ifMatch, ifNoneMatch }) {
   return new Promise((resolve, reject) => {
     const C = window.CryptoJS;
     if (!C || !creds || !creds.accessKeyId) return reject(new Error('缺少凭证或 CryptoJS'));
@@ -154,6 +154,8 @@ export function putS3Object(creds, { bucket, region, key, body, contentType, onP
     };
     if (creds.sessionToken) headers['x-amz-security-token'] = creds.sessionToken;
     if (contentType) headers['content-type'] = contentType;
+    if (ifMatch) headers['if-match'] = ifMatch;
+    if (ifNoneMatch) headers['if-none-match'] = ifNoneMatch;
     const signed = Object.keys(headers).sort();
     const signedHeaders = signed.join(';');
     const canonHeaders = signed.map((k) => k + ':' + headers[k] + '\n').join('');
@@ -170,13 +172,15 @@ export function putS3Object(creds, { bucket, region, key, body, contentType, onP
     xhr.setRequestHeader('x-amz-date', amz);
     if (creds.sessionToken) xhr.setRequestHeader('x-amz-security-token', creds.sessionToken);
     if (contentType) xhr.setRequestHeader('Content-Type', contentType);
+    if (ifMatch) xhr.setRequestHeader('If-Match', ifMatch);
+    if (ifNoneMatch) xhr.setRequestHeader('If-None-Match', ifNoneMatch);
     if (typeof onProgress === 'function') {
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100));
       };
     }
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) resolve({ status: xhr.status, key });
+      if (xhr.status >= 200 && xhr.status < 300) resolve({ status: xhr.status, key, etag: xhr.getResponseHeader('ETag') });
       else reject(new Error(`S3 PUT ${xhr.status}: ${(xhr.responseText || '').slice(0, 240)}`));
     };
     xhr.onerror = () => reject(new Error('S3 PUT network error'));
@@ -242,6 +246,7 @@ export async function listS3Objects(creds, { bucket, region, prefix, continuatio
   const text = await r.text();
   if (!r.ok) throw new Error(`S3 List ${r.status}: ${text.slice(0, 240)}`);
   const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Invalid S3 listing');
   const err = doc.querySelector('Error Code');
   if (err) throw new Error(`S3 List: ${err.textContent} ${(doc.querySelector('Message') || {}).textContent || ''}`);
   const items = [...doc.querySelectorAll('Contents')].map((node) => ({
@@ -278,7 +283,7 @@ export async function deleteS3Object(creds, { bucket, region, key }) {
 }
 
 /** 下载单个对象（ArrayBuffer）。与 list/delete 同一套 header 签名，走已开通的 S3 CORS。 */
-export async function getS3Object(creds, { bucket, region, key }) {
+export async function getS3Object(creds, { bucket, region, key, onETag }) {
   const C = window.CryptoJS;
   if (!C || !creds || !creds.accessKeyId) throw new Error('缺少凭证或 CryptoJS');
   if (!key) throw new Error('缺少 key');
@@ -298,5 +303,6 @@ export async function getS3Object(creds, { bucket, region, key }) {
     const text = await r.text();
     throw new Error(`S3 GET ${r.status}: ${text.slice(0, 240)}`);
   }
+  onETag?.(r.headers.get('ETag'));
   return r.arrayBuffer();
 }

@@ -5,7 +5,7 @@ import { sendCommand } from '../lib/iot-rpc.js';
 import { listS3Objects, getS3Object } from '../lib/sigv4.js';
 import { getLang } from './i18n.js';
 import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221e';
-import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221b';
+import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221f';
 
 const uid = () => crypto.randomUUID();
 const size = n => n >= 1048576 ? (n/1048576).toFixed(1)+' MiB' : n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KiB';
@@ -286,7 +286,9 @@ export function diagnostics(state, devices, canAct, isTest) {
         return action==='stop'?t('诊断已停止','Stopped'):t('诊断已延长 30 分钟','Extended 30 minutes');
       };
       body.append(row(note(info.sessionAttempts+'/'+info.maxBatches+' · '+t('已用额度 ','Reserved ') + size(info.uploadedBytes)+' / '+size(info.maxSessionBytes)),
-        note(t('到期 ','Until ')+time(info.expiresAt*1000)),button(t('延长 30 分钟','Extend 30 min'),()=>act('extend')),
+        note(t('到期 ','Until ')+time(info.expiresAt*1000)),/^fleet-[0-9a-f]{32}$/.test(info.sessionId)
+          ? note(t('测试升级验证中，停止后可能无法收到回执','Test OTA active. Stopping may prevent receipt delivery.'))
+          : button(t('延长 30 分钟','Extend 30 min'),()=>act('extend')),
         button(t('立即停止','Stop now'),()=>act('stop'),true)));
     }
     if (info) body.append(row(field(t('日志级别','Level'),'level',[['info','INFO+'],['warning','WARN+'],['error','ERROR+']]),

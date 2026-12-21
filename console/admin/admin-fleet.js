@@ -8,11 +8,12 @@ import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
-import { putS3Object, presignS3Get, getS3Object } from '../lib/sigv4.js';
+import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221f';
+import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.js?v=20261221f';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221e';
+import { diagnostics } from './admin-diagnostics.js?v=20261221f';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -65,6 +66,7 @@ function currentRequest(state, request) {
 
 export async function loadFleetState(state, onCatalogReady) {
   const request = { actor: actorOf(state), bucket: S3_BUCKET, region: COGNITO.region };
+  clearTimeout(state.fleetRequest?.otaTimer);
   state.fleetRequest = request;
   state.fleet = null;
   state.fleetError = null;
@@ -75,10 +77,14 @@ export async function loadFleetState(state, onCatalogReady) {
     if (!currentRequest(state,request)) return;
     let buf;
     try {
-      buf = await getS3Object(creds, { bucket: request.bucket, region: request.region, key: INDEX_KEY });
+      buf = await getS3Object(creds, { bucket: request.bucket, region: request.region, key: INDEX_KEY,
+        onETag: value => { request.etag = value; } });
     } catch (err) {
       // Preserve the existing initialization policy for a new region only.
-      if (/^S3 GET 404:/.test(err.message) && !/NoSuchBucket/.test(err.message)) return emptyFleet();
+      if (/^S3 GET 404:/.test(err.message) && !/NoSuchBucket/.test(err.message)) {
+        request.create = true;
+        return emptyFleet();
+      }
       throw err;
     }
     const data = JSON.parse(new TextDecoder().decode(buf));
@@ -114,23 +120,95 @@ export async function loadFleetState(state, onCatalogReady) {
         }
       }).catch(() => {});
   }
+  watchTests(state,onCatalogReady);
   return state.fleet;
 }
 
-async function saveFleetState(state) {
+async function saveFleetState(state, snapshot = state.fleet) {
   const request = state.fleetRequest;
   const fleet = state.fleet;
   if (!fleet || !currentRequest(state,request)) throw new Error('Fleet state unavailable');
   const creds = await resolvedCreds();
   if (fleet !== state.fleet || !currentRequest(state,request)) throw new Error('Fleet state changed');
-  const body = new Blob([JSON.stringify(state.fleet, null, 2)], { type: 'application/json' });
-  await putS3Object(creds, {
-    bucket: S3_BUCKET,
-    region: COGNITO.region,
-    key: INDEX_KEY,
-    body,
-    contentType: 'application/json',
-  });
+  if (request.saving || request.stale || (!request.create && !request.etag))
+    throw Error('状态已变化或缺少版本信息，请刷新后重试');
+  request.saving = true;
+  try {
+    const result = await putS3Object(creds, {
+      bucket: request.bucket, region: request.region, key: INDEX_KEY,
+      body: new Blob([JSON.stringify(snapshot, null, 2)], {type:'application/json'}),
+      contentType:'application/json',
+      ...(request.create ? {ifNoneMatch:'*'} : {ifMatch:request.etag}),
+    });
+    request.create = false;
+    request.etag = result.etag;
+    if (!currentRequest(state,request) || fleet !== state.fleet) throw Error('页面已切换');
+  } catch (err) {
+    request.stale = true;
+    if (/^S3 PUT (409|412):/.test(err.message)) throw Error('其他页面已更新，请刷新后重试');
+    throw err;
+  } finally { request.saving = false; }
+}
+
+// Only poll while this page is active and there are bound, pending test campaigns.
+// On re-entry read the receipt before checking the deadline, even after a long absence.
+function watchTests(state,render) {
+  const request = state.fleetRequest, fleet = state.fleet;
+  const live = () => currentRequest(state,request) && state.fleet === fleet &&
+    state.tab === 'fleet' && !request.stale && personCanAct(fleet,request.actor);
+  if (!live() || request.checking || !fleet.campaigns.some(pending)) return;
+  // A persistent storage or format error must not keep a tab polling forever.
+  const withinWindow = () => fleet.campaigns.some(c=>pending(c) &&
+    Date.parse(c.verifyUntil)+90000 > Date.now());
+  clearTimeout(request.otaTimer);
+  const schedule = () => {
+    if (live() && fleet.campaigns.some(pending) && (!request.warning || withinWindow()))
+      request.otaTimer = setTimeout(()=>watchTests(state,render),30000);
+  };
+  if (document.hidden || request.saving || state.fleetModal) return schedule();
+  request.checking = true;
+  (async()=>{
+    let changed = false, warning = '';
+    const results = [];
+    try {
+      const creds = await resolvedCreds();
+      const bucket = request.bucket, region = request.region;
+      for (const c of fleet.campaigns.filter(pending)) {
+        if (!live()) return;
+        try {
+          const v = await checkReceipt(c,
+            opts=>listS3Objects(creds,{bucket,region,...opts}),
+            key=>getS3Object(creds,{bucket,region,key}));
+          if (!live() || state.fleetModal || request.saving) break;
+          if (v) results.push(v);
+        } catch (_) { warning = '回执读取或校验失败，请检查存储权限、网络和设备时间。'; }
+      }
+      if (results.length && live() && !request.saving && !state.fleetModal) {
+        // Keep provisional verdicts out of the live UI if an approval raced the read.
+        const next = {...fleet, campaigns:fleet.campaigns.map(c=>({...c})),
+          verdicts:[...fleet.verdicts], audit:[...fleet.audit]};
+        for (const v of results) {
+          const c = next.campaigns.find(x=>x.campaignId === v.campaignId);
+          if (c && recordVerdict(next,c,v)) {
+            audit(next,request.actor,'ota-verification',c.campaignId,v.outcome);
+            changed = true;
+          }
+        }
+        if (changed) {
+          await saveFleetState(state,next);
+          Object.assign(fleet,{campaigns:next.campaigns,verdicts:next.verdicts,audit:next.audit});
+        }
+      }
+    } catch (_) { warning = '无法同步验证结果，请刷新重试。'; }
+    finally {
+      request.checking = false;
+      if (currentRequest(state,request) && (changed || (request.warning || '') !== warning)) {
+        request.warning = warning;
+        render?.();
+      }
+      schedule();
+    }
+  })();
 }
 
 function audit(fleet, actor, action, target, detail) {
@@ -252,7 +330,7 @@ function primaryFinding(r, onlyMajor) {
   return list[0] || null;
 }
 const STATUS_COLOR = { APPROVED: '#22c55e', REJECTED: '#ef4444' };
-const CAMPAIGN_COLOR = { OTA_TEST: '#f59e0b', OBSERVE_POST: '#a78bfa' };
+const CAMPAIGN_COLOR = { OTA_TEST: '#f59e0b', OBSERVE_POST: '#a78bfa', SUMMARY:'#22c55e', ROLLBACK_OR_HOLD:'#ef4444' };
 const JOB_COLOR = { WAITING_BRAIN: '#f59e0b', APPROVED: '#22c55e', OBSERVE: '#a78bfa' };
 const MONO = { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px' };
 
@@ -439,8 +517,12 @@ function stageOf(fleet, r) {
   if (r.status === 'REJECTED') return { key: 'rejected', label: '已驳回', tone: '#ef4444', icon: 'fa-circle-xmark', hint: '这份报告已驳回，无需处理。' };
   if (r.status !== 'APPROVED' && !majorFindings(r).length) return { key: 'observe', label: '仅观察', tone: '#94a3b8', icon: 'fa-eye', hint: '只有警告或没有故障，不需要处理。' };
   if (r.status !== 'APPROVED') return { key: 'review', label: '待你审批', tone: '#38bdf8', icon: 'fa-file-lines', hint: '确认问题真实存在就批准；误报或暂不处理就驳回。' };
+  if (running?.verificationVersion === 1) return {key:'testing',label:'等待验证',tone:'#f59e0b',
+    icon:'fa-rocket',hint:'等待测试机回执，收到后自动判定。若离开页面，重新打开即可补查。'};
   if (running) return { key: 'testing', label: '测试中', tone: '#f59e0b', icon: 'fa-rocket', hint: `测试机 ${running.deviceId || ''} 正在升级到 ${running.packageVersion || ''}，等待观察期结束，无需操作。` };
   if (newCand) return { key: 'ready', label: '可以测试', tone: '#22c55e', icon: 'fa-box-archive', hint: `修复包 ${cand.packageVersion} 已就绪，下发到测试机验证；验证通过后再考虑正式推送。` };
+  if (verdict?.source === 'ota-verification/v1' && verdict.outcome !== 'confirmed')
+    return {key:'need_pkg',label:'升级待核查',tone:'#ef4444',icon:'fa-triangle-exclamation',hint:verdict.summary};
   if (lastC && verdict) return { key: 'done', label: '已判定', tone: '#22c55e', icon: 'fa-circle-check', hint: `测试结论：${verdict.decision || '—'}${verdict.summary ? '，' + verdict.summary : ''}` };
   if (lastC) return { key: 'waiting', label: '等待判定', tone: '#a78bfa', icon: 'fa-hourglass-half', hint: '测试升级已下发，等待判定结果，无需操作。' };
   return { key: 'need_pkg', label: '等修复包', tone: '#f59e0b', icon: 'fa-upload', hint: '已批准，上传修复固件即可；只保存为候选包，不影响正式升级。' };
@@ -589,7 +671,9 @@ export function viewFleet(state, api) {
       return false;
     }
     const creds = await resolvedCreds();
-    const key = CAND_PREFIX + version + '/' + file.name;
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) throw Error('候选版本格式错误');
+    // A retry of the same version must not replace an in-flight download.
+    const key = CAND_PREFIX + version + '/' + crypto.randomUUID() + '-' + file.name;
     await putS3Object(creds, {
       bucket: S3_BUCKET,
       region: COGNITO.region,
@@ -597,7 +681,7 @@ export function viewFleet(state, api) {
       body: file,
       contentType: 'application/octet-stream',
     });
-    fleet.candidates = (fleet.candidates || []).filter((c) => c.packageVersion !== version);
+    fleet.candidates = (fleet.candidates || []).filter(c => c.packageVersion !== version || c.reportId !== reportId);
     fleet.candidates.push({
       reportId,
       packageVersion: version,
@@ -613,8 +697,12 @@ export function viewFleet(state, api) {
     return true;
   };
 
-  // 测试设备灰度下发。返回 true 表示成功。
-  const dispatchCandidate = async ({ version, deviceId }) => {
+  // true 表示已登记并尝试下发，安装结果以回执为准。
+  const dispatchCandidate = async ({ version, deviceId, reportId }) => {
+    const request = state.fleetRequest;
+    const live = () => currentRequest(state,request) && state.fleet === fleet &&
+      state.tab === 'fleet' && !request.stale && fleet.mode !== 'paused' &&
+      personCanAct(fleet,actor) && deviceIsTest(fleet,deviceId);
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能下发'), 'err'); return false; }
     if (fleet.mode === 'paused') { api.toast(label('fleetPaused', '已暂停，不再创建升级'), 'err'); return false; }
     if (!deviceIsTest(fleet, deviceId)) {
@@ -625,47 +713,35 @@ export function viewFleet(state, api) {
       api.toast(label('fleetBusy', '该设备已有升级任务'), 'err');
       return false;
     }
-    const cand = candidates.find((c) => c.packageVersion === version);
-    if (!cand || !cand.objectKey) {
-      api.toast(label('fleetNeedCandidate', '请先登记修复包'), 'err');
-      return false;
-    }
+    const cand = candidates.find(c => c.packageVersion === version && c.reportId === reportId);
+    if (!allReports.some(r => r.reportId === reportId && r.status === 'APPROVED') ||
+        !cand?.objectKey?.startsWith(CAND_PREFIX + version + '/') || cand.latestPackage)
+      throw Error('请确认已批准报告和候选包');
     const dev = (state.devices || []).find((d) => d.id === deviceId || d.uuid === deviceId || d.deviceUuid === deviceId);
     const uuid = (dev && (dev.uuid || dev.deviceUuid)) || deviceId;
     const creds = await resolvedCreds();
     const path = String(cand.objectKey).split('/').map(encodeURIComponent).join('/');
     const httpsUrl = `https://${S3_BUCKET}.s3.${COGNITO.region}.amazonaws.com/${path}`;
     const signed = presignS3Get(Object.assign({ region: COGNITO.region }, creds), httpsUrl, 7200);
-    const resp = await iotSend(uuid, 'setRemoteOtaServiceCommand', {
-      remoteOtaService: {
-        upgradeMode: 'normal',
-        upgradeType: 'AHS',
-        upgradeFileUrl: signed,
-        upgradeDeviceType: 'smartRobot',
-        upgradeDeviceVersion: version,
-        upgradeDevicePartion: 'system',
-        upgradeDescribe: 'fleet candidate ' + version,
+    if (!new URL(signed).searchParams.has('X-Amz-Signature')) throw Error('无法生成候选包下载链接');
+    if (!live() || campaigns.some(c => c.uuid === uuid && pending(c))) throw Error('请刷新并核对测试任务');
+    const accepted = await dispatchTest({
+      candidate:cand, deviceId, uuid, actor, signed, live, send:iotSend,
+      register:async c => {
+        if (!live()) throw Error('页面已切换');
+        if (request.saving || campaigns !== fleet.campaigns) throw Error('任务正在更新，请刷新重试');
+        campaigns.push(c);
+        audit(fleet,actor,'dispatch',c.campaignId,version);
+        await saveFleetState(state);
+      },
+      finish:async (c,v) => {
+        if (live() && recordVerdict(fleet,c,v)) {
+          audit(fleet,actor,'ota-verification',c.campaignId,v.outcome);
+          await saveFleetState(state);
+        }
       },
     });
-    const stCode = resp && resp.status;
-    if (stCode !== 1055 && stCode !== '1055') throw new Error('设备拒绝远程 OTA status=' + stCode);
-    fleet.campaigns = fleet.campaigns || [];
-    fleet.campaigns.push({
-      campaignId: 'c-' + Date.now(),
-      reportId: cand.reportId,
-      packageVersion: version,
-      mode: 'manual',
-      deviceId,
-      targets: [deviceId],
-      state: 'OTA_TEST',
-      command: 'setRemoteOtaServiceCommand',
-      objectKey: cand.objectKey,
-      createdAt: new Date().toISOString(),
-      actor,
-    });
-    audit(fleet, actor, 'dispatch', deviceId, version);
-    await saveFleetState(state);
-    api.toast(label('fleetOtaSent', '测试设备升级已下发'));
+    api.toast(accepted ? '设备已受理，等待试运行回执' : '下发响应不确定，等待回执，请勿重复下发');
     return true;
   };
 
@@ -722,12 +798,13 @@ export function viewFleet(state, api) {
     d.busy = true;
     api.render();
     try {
-      const ok = await dispatchCandidate({ version: m.version, deviceId: d.deviceId });
+      const ok = await dispatchCandidate({ version: m.version, deviceId: d.deviceId, reportId: m.reportId });
       if (ok) { state.fleetModal = null; state.fleetDispatchDraft = null; }
     } catch (e) {
       api.toast((e && e.message) || String(e), 'err');
     }
     if (state.fleetDispatchDraft) state.fleetDispatchDraft.busy = false;
+    if (state.fleet === fleet) watchTests(state,api.render);
     api.render();
   };
 
@@ -826,6 +903,7 @@ export function viewFleet(state, api) {
       [
         h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
           label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。'),
+        h('div',{class:'faint'},'同时开启 30 分钟 OTA 验证，仅采集升级与崩溃相关日志，回执上传后自动停止。'),
         noDevices
           ? h('div', { style: { color: '#f59e0b', lineHeight: 1.6 } },
             label('fleetNoTestDevice', '测试设备白名单为空，请先到页面底部「高级设置」里加入测试设备。'))
@@ -993,9 +1071,25 @@ export function viewFleet(state, api) {
       : null,
   );
   const todoCards = [...groups.map(groupCard), ...otherActive.map(todoCard)];
+  const request = state.fleetRequest;
+  const recent = campaigns.filter(c=>c.verificationVersion === 1).slice().reverse();
+  const notices = recent.filter((c,i)=>pending(c) || i < 3);
+  const verification = h('div',{},
+    request.stale || request.warning ? h('div',{role:'alert',style:{color:'#f59e0b'}},
+      request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
+    ...notices.map(c=>{
+      const v = fleet.verdicts.find(x=>x.campaignId === c.campaignId);
+      const alert = v && v.outcome !== 'confirmed';
+      return h('div',{class:'glass logs-dock',role:alert?'alert':'status'},
+        h('b',{},devName(c.deviceId)+' · OTA '+c.packageVersion),
+        chip(v ? (alert?'需核查':'已转正') : '等待验证',v ? (alert?'#ef4444':'#22c55e') : '#f59e0b'),
+        metaText(v ? v.summary + (v.crashDetected ? ' 检出崩溃信号。' : '') : '验证截至 '+fmtTime(c.verifyUntil)),
+        metaText(v?.firmwareVersion ? '实际版本 '+v.firmwareVersion : ''),
+        metaText(c.campaignId,MONO));
+    }));
   const todoList = todoCards.length
     ? stack(todoCards)
-    : emptyCard('fa-circle-check', label('fleetNoTodo', '一切正常'),
+    : notices.length || request.stale || request.warning ? null : emptyCard('fa-circle-check', label('fleetNoTodo', '一切正常'),
       label('fleetNoTodoHint', '只有严重故障（critical / error）需要你处理；仅警告的报告会自动归为观察，可在「全部报告」里查看。'));
 
   // ---- 高级设置（默认折叠） ----
@@ -1145,7 +1239,9 @@ export function viewFleet(state, api) {
       ...block(label('fleetVerdict', '判定'), fleet.verdicts || [], 20, (v) => itemCard({
         icon: 'fa-gavel',
         code: v.campaignId || '—',
-        metas: [chip(v.decision || '—', '#38bdf8'), metaText(v.summary || '')],
+        metas: [chip(v.outcome || v.decision || '—', '#38bdf8'), metaText(v.summary || ''),
+          v.firmwareVersion ? metaText('实际版本 '+v.firmwareVersion+' · 启动 '+v.bootAttempts+' 次') : null,
+          v.receipt ? metaText(v.receipt,MONO) : null],
       })),
     ];
   } else {
@@ -1192,6 +1288,7 @@ export function viewFleet(state, api) {
     }) : null,
     modal,
     hero,
+    verification,
     diagnostics(state, deviceOptions, canAct, id => deviceIsTest(fleet, id)),
     todoBar,
     todoList,
