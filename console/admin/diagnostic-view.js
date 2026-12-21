@@ -1,8 +1,34 @@
 import { h } from '../lib/ui.js';
+import { isNoise } from './diagnostic-log.js?v=20261221b';
 
 const valid = v => Number.isFinite(v) && v >= 0;
 const date = v => v ? new Date(v).toLocaleString() : '—';
 const amount = v => v >= 1024 ? (v/1024).toFixed(1)+' GiB' : v+' MiB';
+
+// Filtering the visible lines must never change the batch, download, or diagnosis.
+export function eventView(events, ignored, zh) {
+  const t = (cn,en)=>zh?cn:en;
+  const title = h('strong');
+  const lines = h('pre',{tabindex:0});
+  let filtered = false;
+  const toggle = h('button',{type:'button',class:'gbtn btn-sm',onclick:()=>{
+    filtered = !filtered;
+    display();
+  }});
+  function display() {
+    const visible = filtered ? events.filter(e=>!isNoise(e.message)) : events;
+    title.textContent = (filtered?t('筛选后日志','Filtered log'):t('原始日志','Original log'))+
+      ' · '+visible.length+(filtered?' / '+events.length:'');
+    toggle.textContent = filtered ? t('显示全部','Show all') :
+      t('隐藏维护和探针日志','Hide maintenance and probes')+' ('+ignored+')';
+    lines.textContent = visible.length ? visible.map(e=>[e.ts,e.level,e.module,e.message].join('  ')).join('\n') :
+      events.length ? t('全部记录已隐藏，点击“显示全部”恢复。','All events hidden. Select Show all to restore them.') :
+      t('此批次没有日志记录。','This batch contains no events.');
+    lines.scrollTop = 0;
+  }
+  display();
+  return h('div',{class:'diag-events'},h('div',{class:'diag-head'},title,ignored ? toggle : null),lines);
+}
 
 // Health belongs to one batch. Never fill historical gaps with the current device state.
 export function diagnosticView(batch, summary, catalog, zh) {
@@ -51,9 +77,9 @@ export function diagnosticView(batch, summary, catalog, zh) {
   box.append(grid);
   box.append(h('div',{class:'diag-head'},
     h('strong',{},t('故障归并','Grouped faults')+' · '+findings.length),
-    h('span',{},'ERROR '+errors+' · WARN '+warnings+' · '+t('已过滤 ','Filtered ')+ignored+t(' 条维护或探针日志',' maintenance / probe events'))));
+    h('span',{},'ERROR '+errors+' · WARN '+warnings+' · '+t('诊断已排除 ','Excluded from diagnosis: ')+ignored+t(' 条维护或探针日志',' maintenance / probe events'))));
   if (batch.truncated) box.append(h('p',{class:'warn'},t('日志已截断，结论仅覆盖已采集内容。','Truncated. Results cover collected events only.')));
-  if (!findings.length) box.append(h('p',{},errors||warnings?t('存在未匹配故障码的异常，请展开日志。','Unclassified events. Inspect the logs.'):
+  if (!findings.length) box.append(h('p',{},errors||warnings?t('存在未匹配故障码的异常，请查看原始日志。','Unclassified events. Inspect the logs.'):
     t('已采集的日志中未匹配到故障码。','No fault codes matched the collected logs.')));
   const names = new Map((catalog||[]).map(f=>[f.code,zh?f.title_i18n?.zh||f.title:f.title]));
   for (const f of findings) {

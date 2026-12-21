@@ -4,8 +4,8 @@ import { resolvedCreds } from '../lib/auth.js';
 import { sendCommand } from '../lib/iot-rpc.js';
 import { listS3Objects, getS3Object } from '../lib/sigv4.js';
 import { getLang } from './i18n.js';
-import { diagnosticView } from './diagnostic-view.js?v=20261221b';
-import { listLogs, readLog, matchesRequest, summarize, isNoise, filterHistory, logReason } from './diagnostic-log.js?v=20261221b';
+import { diagnosticView, eventView } from './diagnostic-view.js?v=20261221e';
+import { listLogs, readLog, matchesRequest, summarize, filterHistory, logReason } from './diagnostic-log.js?v=20261221b';
 
 const uid = () => crypto.randomUUID();
 const size = n => n >= 1048576 ? (n/1048576).toFixed(1)+' MiB' : n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KiB';
@@ -119,22 +119,33 @@ export function diagnostics(state, devices, canAct, isTest) {
     return {batch,summary};
   }
   async function openLog(item,requestId) {
-    const creds = await resolvedCreds();
-    if (!live()) return;
-    const {batch,summary} = await inspect(item,creds,requestId);
-    const text = batch.events.filter(e=>!isNoise(e.message)).map(e=>[e.ts,e.level,e.module,e.message].join('  ')).join('\n');
+    const stamp = h('strong',{},time(item.lastModified));
+    detail.replaceChildren(row(stamp,note(t('正在读取日志…','Loading log…'))));
+    if (!requestId) detail.scrollIntoView({block:'center'});
+    try {
+      const creds = await resolvedCreds();
+      if (!live()) { detail.replaceChildren(); return; }
+      const {batch,summary} = await inspect(item,creds,requestId);
+      showLog(item,batch,summary,stamp);
+    } catch (err) {
+      // Retry the same object and request ID without issuing a new device command.
+      detail.replaceChildren(row(stamp,note(t('日志读取失败','Failed to read log')),
+        h('button',{type:'button',class:'gbtn btn-sm',onclick:()=>run(()=>openLog(item,requestId))},
+          t('重试','Retry'))));
+      throw err;
+    }
+  }
+  function showLog(item,batch,summary,stamp) {
     const download = h('button',{type:'button',class:'gbtn btn-sm',onclick:()=>{
       const url = URL.createObjectURL(new Blob([JSON.stringify(batch,null,2)],{type:'application/json'}));
       const a = h('a',{href:url,download:item.key.split('/').pop().replace(/\.gz$/,'')});
       a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
     }},t('下载 JSON','Download JSON'));
-    detail.replaceChildren(row(h('strong',{},time(item.lastModified)),note(labels[batch.reason] || String(batch.reason)),
+    detail.replaceChildren(row(stamp,note(labels[batch.reason] || String(batch.reason)),
       note(String(batch.firmwareVersion||'')),download,
       h('button',{class:'gbtn btn-sm',type:'button',onclick:()=>detail.replaceChildren()},t('收起','Close'))),
-      diagnosticView(batch,summary,state.fleetFaultCatalog,zh),
-      h('details',{class:'diag-events'},h('summary',{},t('查看过滤后的日志','View filtered events')),
-        h('pre',{},text || t('此范围内没有匹配的日志','No matching events'))));
-    if (!requestId) detail.scrollIntoView({block:'nearest'});
+      eventView(batch.events,summary.ignored,zh),
+      diagnosticView(batch,summary,state.fleetFaultCatalog,zh));
   }
 
   // ListObjects does not expose codes. Read at most twelve unindexed batches per explicit click.

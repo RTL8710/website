@@ -12,7 +12,7 @@ import { putS3Object, presignS3Get, getS3Object } from '../lib/sigv4.js';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221b';
+import { diagnostics } from './admin-diagnostics.js?v=20261221e';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
