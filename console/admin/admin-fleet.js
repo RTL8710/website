@@ -1,5 +1,8 @@
 // Fleet index, permissions and actions. The workspace renders one section at a time.
-import { workspace } from './fleet-workspace.js?v=20261221j';
+import { policyPanel } from './fleet-policy.js?v=20261221k';
+import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221k';
+import { readLog } from './diagnostic-log.js?v=20261221f';
+import { workspace } from './fleet-workspace.js?v=20261221k';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -10,7 +13,7 @@ import { dispatchTest, checkReceipt, pending, recordVerdict } from './fleet-ota.
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221j';
+import { diagnostics } from './admin-diagnostics.js?v=20261221k';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
@@ -120,16 +123,98 @@ export async function loadFleetState(state, onCatalogReady) {
       }).catch(() => {});
   }
   watchTests(state,onCatalogReady);
+  request.scanDone=scanTasks(state,onCatalogReady);
   return state.fleet;
+}
+
+// A single bounded intake on entry or explicit refresh. Never start a device session here.
+async function scanTasks(state,render) {
+  const request=state.fleetRequest, fleet=state.fleet, session=state.session;
+  const live=()=>currentRequest(state,request) && state.session===session && state.fleet===fleet &&
+    state.tab==='fleet' && (!state.fleetUI || state.fleetUI.tab==='tasks') &&
+    !request.stale && !request.saving && !state.fleetModal && !state.fleetReportView &&
+    fleet.mode!=='paused' && personCanAct(fleet,request.actor);
+  if (!live() || request.scanning) return;
+  const ids=new Set((state.devices||[]).map(d=>d.uuid||d.deviceUuid||d.id).filter(Boolean));
+  if (!ids.size) { request.scanNote='未取得设备列表，暂未检查新诊断。'; return; }
+  request.scanning=true;
+  const zh=getLang().startsWith('zh');
+  request.scanNote='';
+  try {
+    policy(fleet.taskPolicy);
+    const creds=await resolvedCreds();
+    const options={bucket:request.bucket,region:request.region};
+    const now=Date.now(), tokens=new Set();
+    let selected=[],more=false;
+    let token;
+    do {
+      if (!live()) return;
+      const page=await listS3Objects(creds,{...options,prefix,maxKeys:1000,continuationToken:token});
+      // Keep only the oldest unread rows, not the inventory of the whole bucket.
+      const candidates=selectRows([...selected,...page.items],ids,fleet.taskScan,now,21);
+      if (candidates.length>20) more=true;
+      selected=candidates.slice(0,20);
+      token=page.nextToken;
+      if ((page.truncated && !token) || tokens.has(token)) throw Error('list');
+      tokens.add(token);
+    } while(token);
+    if (typeof DecompressionStream==='undefined') throw Error('gzip');
+    const entries=[];
+    let failed=false,invalid=0;
+    for (const row of selected) {
+      if (!live()) return;
+      const id=deviceOf(row.key);
+      let downloaded=false;
+      try {
+        const batch=await readLog(id,row,async key=>{
+          const bytes=await getS3Object(creds,{...options,key});
+          downloaded=true;
+          return bytes;
+        });
+        // No raw event text is needed past validation.
+        entries.push({row,batch:{deviceId:id,firmwareVersion:batch.firmwareVersion,diagnosis:batch.diagnosis}});
+      } catch {
+        if (!downloaded && !(row.size>2097152)) { failed=true; break; }
+        // Isolate corrupt or oversized objects so a single bad upload cannot block the fleet.
+        invalid++;
+        entries.push({row,batch:{deviceId:id}});
+      }
+    }
+    if (!live()) return;
+    const result=intake(fleet,entries,now);
+    if (entries.length) {
+      const next=result.fleet;
+      if (result.created || result.merged)
+        audit(next,request.actor,'device-intake','fleet','+'+result.created+' / '+result.merged);
+      await saveFleetState(state,next);
+      Object.assign(fleet,{reports:next.reports,jobs:next.jobs,taskScan:next.taskScan,audit:next.audit});
+    }
+    request.scanNote=(zh?'检查 '+entries.length+' 批 · 新建 '+result.created+' · 合并 '+result.merged:
+      'Checked '+entries.length+' · New '+result.created+' · Merged '+result.merged)+
+      (invalid?(zh?' · 无效批次 ':' · Invalid ')+invalid:'')+
+      (result.unsupported>invalid?(zh?' · 无自诊断数据 ':' · Missing diagnosis ')+(result.unsupported-invalid):'')+
+      (failed?(zh?' · 批次读取失败，刷新重试。':' · Read failed. Refresh to retry.'):
+        more?(zh?' · 还有更多，点击刷新继续。':' · Refresh to continue.'):'');
+  } catch {
+    request.scanNote=zh?'检查未完成，请核对存储权限、建单规则或网络后刷新。':'Check storage, rules and connectivity, then refresh.';
+  } finally {
+    request.scanning=false;
+    if (currentRequest(state,request) && state.tab==='fleet' && (!state.fleetUI || state.fleetUI.tab==='tasks')) {
+      if (!request.scanNote)
+        request.scanNote=zh?'检查中断，请刷新重试。':'Interrupted. Refresh to retry.';
+      render?.();
+    }
+  }
 }
 
 async function saveFleetState(state, snapshot = state.fleet) {
   const request = state.fleetRequest;
   const fleet = state.fleet;
+  const etag=request?.etag;
   if (!fleet || !currentRequest(state,request)) throw new Error('Fleet state unavailable');
   const creds = await resolvedCreds();
   if (fleet !== state.fleet || !currentRequest(state,request)) throw new Error('Fleet state changed');
-  if (request.saving || request.stale || (!request.create && !request.etag))
+  if (etag!==request.etag || request.saving || request.stale || (!request.create && !request.etag))
     throw Error('状态已变化或缺少版本信息，请刷新后重试');
   request.saving = true;
   try {
@@ -306,7 +391,9 @@ const SEV_RANK = { critical: 0, fatal: 0, error: 1, warn: 2, warning: 2, info: 3
 const MAJOR_SEV = new Set(['critical', 'fatal', 'error']);
 const sevOf = (f) => String((f && f.severity) || '').toLowerCase();
 function majorFindings(r) {
-  return ((r && r.findings) || []).filter((f) => MAJOR_SEV.has(sevOf(f)));
+  // Console-created reports have already passed the policy in effect at intake.
+  return ((r && r.findings) || []).filter(f=>MAJOR_SEV.has(sevOf(f)) ||
+    (r.source==='device' && sevOf(f)==='warn'));
 }
 function primaryFinding(r, onlyMajor) {
   const list = (onlyMajor ? majorFindings(r) : ((r && r.findings) || [])).slice();
@@ -342,7 +429,7 @@ function section(title, ...kids) {
     ...kids);
 }
 
-function reportModal(r, { close, approve }) {
+function reportModal(r, { close, approve, requestAI, ai }) {
   const findings = r.findings || [];
   const actions = r.actions || [];
   const proposed = r.proposedCodes || [];
@@ -395,6 +482,8 @@ function reportModal(r, { close, approve }) {
       decided ? h('div', { class: 'faint', style: { marginTop: '4px', fontSize: '12px' } },
         label('fleetDecidedBy', '审批'), ': ', r.approvedBy || '—', ' · ', fmtTime(r.approvedAt)) : null,
 
+      ai ? section('AI 深度分析', h('div',{},ai.result || ({WAITING_BRAIN:'已请求，等待人工分析服务接单',ANALYZE:'分析中',AI_FAILED:'分析未完成，请重新请求'})[ai.state] || ai.state)) : null,
+      requestAI ? btn('请求 AI 深度分析',requestAI) : null,
       r.summary ? section(label('fleetSummary', '结论摘要'),
         h('div', { style: { lineHeight: 1.6, fontSize: '13.5px' } }, r.summary)) : null,
 
@@ -499,7 +588,7 @@ export function viewFleet(state, api) {
   const actor = actorOf(state);
   const canAct = !state.fleetRequest.stale && personCanAct(fleet, actor);
   const jobs = fleet.jobs || [];
-  const waiting = jobs.filter((j) => j.state === 'WAITING_BRAIN').length;
+  const waiting = jobs.filter(j=>j.source==='manual-ai' && j.state==='WAITING_BRAIN').length;
   const allReports = fleet.reports || [];
   const campaigns = fleet.campaigns || [];
   const candidates = fleet.candidates || [];
@@ -536,19 +625,23 @@ export function viewFleet(state, api) {
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能批准'), 'err'); return; }
     if (!items.length) return;
     const now = new Date().toISOString();
-    for (const { r, decision, note } of items) {
+    const next={...fleet,reports:fleet.reports.map(r=>({...r})),jobs:fleet.jobs.map(j=>({...j})),audit:[...fleet.audit]};
+    for (const {r:original,decision,note} of items) {
+      const r=next.reports.find(item=>item.reportId===original.reportId);
+      if (!r || !fleet.reports.includes(original)) {api.toast('报告已更新，请重新确认','err'); return;}
       r.status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
       r.approvedBy = actor;
       r.approvedAt = now;
       if (note) r.approveNote = note;
-      for (const job of fleet.jobs || []) {
+      for (const job of next.jobs) {
         if (job.jobId === r.jobId) job.state = r.status === 'APPROVED' ? 'APPROVED' : 'OBSERVE';
       }
-      audit(fleet, actor, r.status.toLowerCase(), r.reportId, note || '');
+      audit(next, actor, r.status.toLowerCase(), r.reportId, note || '');
     }
     state.fleetReportView = null;
     try {
-      await saveFleetState(state);
+      await saveFleetState(state,next);
+      Object.assign(fleet,{reports:next.reports,jobs:next.jobs,audit:next.audit});
       api.toast(okText || items[0].r.status);
     } catch (e) {
       api.toast((e && e.message) || String(e), 'err');
@@ -703,16 +796,33 @@ export function viewFleet(state, api) {
     return true;
   };
 
-  const requestAnalysis = async () => {
-    if (!canAct) return;
-    fleet.analysisRequestedAt = new Date().toISOString();
-    fleet.analysisRequestedBy = actor;
-    for (const job of fleet.jobs || []) {
-      if (job.state === 'WAITING_BRAIN') job.analysisRequested = true;
+  const saveRules = async taskPolicy => {
+    if (!canAct || state.fleet!==fleet) return;
+    const next={...fleet,taskPolicy,audit:[...fleet.audit]};
+    if (fleet.taskScan) {
+      next.taskScan=structuredClone(fleet.taskScan);
+      for (const hit of Object.values(next.taskScan.hits)) hit.count=0;
     }
-    audit(fleet, actor, 'request-analysis', 'fleet', '');
-    await saveFleetState(state);
-    api.toast(label('fleetAnalysisAsked', '已请求分析；会话未运行时保持待分析'));
+    audit(next,actor,'task-policy','fleet',JSON.stringify(taskPolicy));
+    await saveFleetState(state,next);
+    Object.assign(fleet,next);
+    api.toast(zh?'建单规则已保存':'Rules saved');
+    api.render();
+  };
+
+  const requestAnalysis = async r => {
+    if (!canAct || state.fleet!==fleet || fleet.mode==='paused' || !r.objectKey ||
+        jobs.some(j=>j.parentReportId===r.reportId && ['WAITING_BRAIN','ANALYZE'].includes(j.state))) return;
+    const job={jobId:'ai-'+crypto.randomUUID(),source:'manual-ai',parentReportId:r.reportId,
+      objectKey:r.objectKey,deviceId:r.devices[0],state:'WAITING_BRAIN',analysisRequested:true,
+      requestedBy:actor,watermark:new Date().toISOString(),batchIds:[]};
+    const next={...fleet,jobs:[...jobs,job],audit:[...fleet.audit]};
+    audit(next,actor,'request-analysis',r.reportId,job.jobId);
+    try {
+      await saveFleetState(state,next);
+      Object.assign(fleet,{jobs:next.jobs,audit:next.audit});
+      api.toast('已提交本报告的深度分析请求，等待分析服务接单。');
+    } catch(e) { api.toast(e.message,'err'); }
     api.render();
   };
 
@@ -911,9 +1021,6 @@ export function viewFleet(state, api) {
   const modalFor = { upload: () => uploadModal(), dispatch: () => dispatchModal(), reject: () => rejectModal() };
 
   // ---- 页头 ----
-  const brainText = fleet.brainPresent
-    ? label('fleetBrainOn', '分析会话在线')
-    : label('fleetBrainOff', '分析会话未运行，新问题会等待分析');
   const zh = getLang().startsWith('zh');
   const modeNames = {manual:zh?'手动模式':'Manual',auto:zh?'自动模式':'Automatic',paused:zh?'已暂停下发':'Paused'};
   const hero = h('header',{class:'glass logs-hero fw-hero'},
@@ -1051,8 +1158,8 @@ export function viewFleet(state, api) {
   const settings = () => h('div',{class:'fw-stack'},
     h('section',{class:'glass fw-panel'},
       h('div',{class:'fw-between'},h('h3',{},label('fleetModeTitle','运行模式与操作')),modeSeg),
-      h('div',{class:'fw-between'},h('span',{class:'fw-muted'},brainText),
-        canAct ? btn(label('fleetAskAnalysis','请求分析'),()=>requestAnalysis().catch(e=>api.toast(e.message,'err'))) : null)),
+      h('div',{class:'fw-muted'},zh?'任务中心直接读取设备自诊断。AI 仅在报告详情中手动请求，需分析服务接单。':'Tasks use device results. AI requires an explicit request and an available worker.')),
+    policyPanel(fleet.taskPolicy,zh,canAct?saveRules:null),
     h('div',{class:'fw-settings'},
       allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
         label('fleetPersonHint', '可批准、驳回、下发的账号；为空则所有管理员可操作'),
@@ -1065,11 +1172,14 @@ export function viewFleet(state, api) {
         codeOptions, label('fleetPickCode', '选择故障码…'))));
 
   const request = state.fleetRequest;
+  const ai=viewing && jobs.filter(j=>j.source==='manual-ai' && j.parentReportId===viewing.reportId).at(-1);
   const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
   return h('div', { class: 'logs-page fleet-page' },
     viewing ? reportModal(viewing, {
       close: () => { state.fleetReportView = null; api.render(); },
+      ai, requestAI:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused' &&
+        (!ai || ai.state==='AI_FAILED') ? ()=>requestAnalysis(viewing) : null,
       approve: canAct ? (d) => approve(viewing, d) : null,
     }) : null,
     modal,
@@ -1079,6 +1189,7 @@ export function viewFleet(state, api) {
     workspace({state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
       openReport,openUpload,openDispatch,approveGroup,rejectReports,approve,settings,
       deviceOptions,codeOptions,waiting,observeN,
+      scan:()=>{request.scanDone=scanTasks(state,api.render);},scanNote:request.scanning ? (zh?'正在检查新增诊断…':'Checking new diagnoses…') : request.scanNote,
       diagnostics:()=>diagnostics(state,deviceOptions,canAct,id=>deviceIsTest(fleet,id))}),
   );
 }

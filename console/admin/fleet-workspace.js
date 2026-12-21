@@ -82,7 +82,9 @@ export function workspace(ctx) {
   const order = ['issue','review','ready','need_pkg','testing'];
   items.sort((a,b)=>order.indexOf(a.key)-order.indexOf(b.key));
   const jump = (tab,filter) => {
+    const entering=tab==='tasks' && ui.tab!==tab;
     ui.tab=tab;
+    if (entering) ctx.scan();
     if (filter) { ui.filter=filter; ui.tasks.page=0; }
     api.render();
   };
@@ -170,9 +172,11 @@ export function workspace(ctx) {
         canAct && reviews.length && ['all','review'].includes(ui.filter)
           ? button(tr('驳回所有待审批','Reject all')+' ('+reviews.length+')',()=>rejectReports(reviews,tr('全部待审批报告','All reports in review')),'danger') : null),
       h('div',{class:'fw-task-note'},icon('circle-info'),
-        muted(tr('审批只处理分析报告中的严重故障。点名日志可在远程诊断查看，不会自动建单或下发升级。','Only major findings in reports enter review. Snapshots do not create tasks or deploy updates.'))),
+        muted(fleet.mode==='paused'?tr('已暂停自动建单','Intake paused'):
+          !canAct?tr('只读 · 仅显示已保存的任务','Read only · Saved tasks'):
+          ctx.scanNote || tr('打开或刷新时检查设备诊断，首次检查最近 24 小时。','Checks diagnoses on entry and refresh. First scan covers 24h.'))),
       pages(list,ui.tasks,api.render,taskRow),
-      h('div',{class:'fw-foot'},muted(tr('待分析 ','Awaiting analysis ')+ctx.waiting+'  ·  '+tr('仅观察 ','Observation ')+ctx.observeN),
+      h('div',{class:'fw-foot'},muted(tr('AI 请求排队 ','Queued AI requests ')+ctx.waiting+'  ·  '+tr('仅观察 ','Observation ')+ctx.observeN),
         previous ? button(tr('最近转正 · ','Latest confirmed · ')+devName(previous.deviceId)+' · '+previous.packageVersion,()=>showTest(previous)) : null));
   }
 

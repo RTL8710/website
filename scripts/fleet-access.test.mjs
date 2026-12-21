@@ -401,3 +401,108 @@ test('standalone test uses the exact selected package, registers before arming a
     delete globalThis.document;
   }
 });
+
+test('opening task center reads bound device diagnosis once, no automatic AI, AI button targets one report',async()=>{
+  const state={...makeState(),tab:'fleet',devices:[{uuid:'robot'}]};
+  const row={key:'public/diagnostics/fleet-logs/robot/x.json.gz',lastModified:new Date().toISOString()};
+  const at=Math.floor(Date.now()/1000);
+  const batch={schema:'device-log-batch/v1',deviceId:'robot',events:[],diagnosis:{version:1,faults:[
+    {code:'OTA_APPLY_FAIL',severity:'error',count:2,firstSeenAt:at,updatedAt:at}]}};
+  let data=JSON.parse(index()),gets=0,puts=0;
+  globalThis.readIndex=async o=>{
+    if(o.key===row.key){gets++;return gzipSync(JSON.stringify(batch));}
+    o.onETag('"v'+puts+'"');return Buffer.from(JSON.stringify(data));
+  };
+  globalThis.listTest=async()=>({items:[row]});
+  globalThis.writeIndex=async o=>{
+    assert.equal(o.ifMatch,'"v'+puts+'"');
+    data=JSON.parse(await o.body.text());puts++;return {etag:'"v'+puts+'"'};
+  };
+  await loadFleetState(state);
+  await state.fleetRequest.scanDone;
+  assert.equal(data.reports.length,1);
+  assert.equal(data.jobs.length,1);
+  assert.equal(data.jobs[0].state,'WAIT_CONFIRM');
+  await loadFleetState(state);
+  await state.fleetRequest.scanDone;
+  assert.equal(gets,1);
+  assert.equal(puts,1);
+  const {click}=uploadFixture(state,{render(){},toast(){}});
+  click('查看详情');
+  await click('请求 AI 深度分析');
+  assert.equal(data.jobs.length,2);
+  assert.equal(data.jobs[1].parentReportId,data.reports[0].reportId);
+  assert.equal(data.jobs[1].objectKey,row.key);
+  assert.equal(data.jobs[1].analysisRequested,true);
+  assert.equal(data.reports[0].status,'WAIT_CONFIRM');
+});
+
+test('paused or read-only users never scan, rejected writes cannot create phantom tasks',async()=>{
+  let mode='paused',calls=0;
+  const state={...makeState(),tab:'fleet',devices:[{uuid:'robot'}]};
+  const row={key:'public/diagnostics/fleet-logs/robot/x.json.gz',lastModified:new Date().toISOString()};
+  globalThis.readIndex=async o=>{
+    if(o.key===row.key)return gzipSync(JSON.stringify({schema:'device-log-batch/v1',deviceId:'robot',events:[],
+      diagnosis:{version:1,faults:[{code:'OTA_APPLY_FAIL',severity:'error',count:1,firstSeenAt:1,updatedAt:2}]}}));
+    o.onETag('"old"');return Buffer.from(JSON.stringify({...JSON.parse(index()),mode}));
+  };
+  globalThis.listTest=async()=>{calls++;return {items:[row]};};
+  globalThis.writeIndex=async()=>{throw Error('S3 PUT 412: conflict');};
+  for(const account of ['ops','reader','ops']){
+    state.session.account=account;
+    await loadFleetState(state);
+    await state.fleetRequest.scanDone;
+    mode='manual';
+    assert.equal(state.fleet.reports.length,0);
+  }
+  assert.equal(calls,1);
+  assert.equal(state.fleetRequest.stale,true);
+  assert.equal(state.fleet.taskScan,undefined);
+});
+
+test('rules persist independently of diagnostic grants and retain dedupe and cooldown boundaries',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  state.fleet.taskScan={start:1,marks:{},hits:{'bot:A':{last:10,count:3,opened:1}}};
+  click('系统设置');
+  const root=viewFleet(state,{render(){},toast(){}});
+  const nodes=[];
+  function visit(n){if(n?.tag){nodes.push(n);n.kids.flat(Infinity).forEach(visit);}}
+  visit(root);
+  nodes.find(n=>n.tag==='select' && n.kids.flat().some(o=>o?.kids?.includes('ERROR+'))).props.onchange({target:{value:'warn'}});
+  nodes.find(n=>n.props?.max===1000).props.oninput({target:{valueAsNumber:4}});
+  nodes.find(n=>n.props?.max===43200).props.oninput({target:{valueAsNumber:60}});
+  nodes.find(n=>n.props?.type==='checkbox').props.onchange({target:{checked:false}});
+  await nodes.find(n=>n.tag==='button' && n.kids.includes('保存建单规则')).props.onclick();
+  assert.equal(writes.length,1);
+  assert.deepEqual(writes[0].taskPolicy,{minSeverity:'warn',minHits:4,cooldownMin:60,
+    modules:['crash','mqtt','camera','record','memory','agora','kvs','ota']});
+  assert.deepEqual(writes[0].taskScan.hits['bot:A'],{last:10,count:0,opened:1});
+  assert.deepEqual(writes[0].jobs,state.fleet.jobs);
+});
+
+test('malformed gzip does not block later diagnoses; changing account during a read prevents saves',async()=>{
+  const state={...makeState(),tab:'fleet',devices:[{uuid:'robot'}]};
+  const rows=['bad','good'].map(k=>({key:'public/diagnostics/fleet-logs/robot/'+k+'.json.gz',lastModified:new Date().toISOString()}));
+  let swap=true,writes=0;
+  globalThis.readIndex=async o=>{
+    if(o.key===rows[0].key)return Buffer.from('bad');
+    if(o.key===rows[1].key){
+      if(swap) state.session={account:'other'};
+      return gzipSync(JSON.stringify({schema:'device-log-batch/v1',deviceId:'robot',events:[],diagnosis:{version:1,
+        faults:[{code:'OTA_APPLY_FAIL',severity:'error',count:1,firstSeenAt:1,updatedAt:2}]}}));
+    }
+    o.onETag('"old"');return index();
+  };
+  globalThis.listTest=async()=>({items:rows});
+  globalThis.writeIndex=async()=>{writes++;return {etag:'"new"'};};
+  await loadFleetState(state);
+  await state.fleetRequest.scanDone;
+  assert.equal(writes,0);
+  swap=false;
+  state.session={account:'ops'};
+  await loadFleetState(state);
+  await state.fleetRequest.scanDone;
+  assert.equal(writes,1);
+  assert.equal(state.fleet.reports.length,1);
+  assert.match(state.fleetRequest.scanNote,/无效批次 1/);
+});
