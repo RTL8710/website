@@ -8,13 +8,13 @@ import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
-import { putS3Object, presignS3Get, listS3Objects, getS3Object } from '../lib/sigv4.js';
+import { putS3Object, presignS3Get, getS3Object } from '../lib/sigv4.js';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js';
 import { h } from '../lib/ui.js';
 import { t } from './i18n.js';
+import { diagnostics } from './admin-diagnostics.js?v=20261221a';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
-const LOG_PREFIX = 'public/diagnostics/fleet-logs/';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';
 
 function label(key, fallback) {
@@ -62,56 +62,22 @@ async function readJsonObject(creds, key) {
   return JSON.parse(text);
 }
 
-async function listPrefix(creds, prefix) {
-  const items = [];
-  let token = '';
-  for (let i = 0; i < 20; i++) {
-    const res = await listS3Objects(creds, {
-      bucket: S3_BUCKET,
-      region: COGNITO.region,
-      prefix,
-      continuationToken: token || undefined,
-      maxKeys: 200,
-    });
-    for (const it of res.items || []) {
-      if (it.key && !it.key.endsWith('/')) items.push(it);
-    }
-    token = res.nextToken || '';
-    if (!token) break;
-  }
-  return items;
-}
-
 export async function loadFleetState(state) {
   const creds = await resolvedCreds();
   if (!creds || !creds.accessKeyId) throw new Error('无临时凭证，请重新登录');
   let fleet = emptyFleet();
+  state.fleetReadFailed = false;
   try {
     fleet = Object.assign(emptyFleet(), await readJsonObject(creds, INDEX_KEY));
-  } catch (_) {
-    const logs = await listPrefix(creds, LOG_PREFIX);
-    fleet.batches = logs.map((it) => {
-      const parts = String(it.key).split('/');
-      return {
-        batchId: parts[parts.length - 1],
-        deviceId: parts[parts.length - 2] || '',
-        objectKey: it.key,
-        receivedAt: it.lastModified || '',
-        state: 'WAITING_BRAIN',
-      };
-    });
-    fleet.jobs = fleet.batches.map((b) => ({
-      jobId: 'j-' + b.batchId,
-      deviceId: b.deviceId,
-      state: 'WAITING_BRAIN',
-      batchIds: [b.batchId],
-    }));
+  } catch (err) {
+    // Never turn raw log objects into writable fleet jobs or scan every device.
+    state.fleetReadFailed = !/S3 GET 404/.test(String(err.message));
   }
   state.fleet = fleet;
   state.fleetFilter = state.fleetFilter || { device: '', code: '', q: '' };
   if (!state.fleetFaultCatalog) {
     try {
-      const res = await fetch('../device/fault-catalog.json', { cache: 'no-cache' });
+      const res = await fetch(new URL('../device/fault-catalog.json', import.meta.url), { cache: 'no-cache' });
       if (res.ok) {
         const data = await res.json();
         state.fleetFaultCatalog = Array.isArray(data && data.faults) ? data.faults : [];
@@ -124,6 +90,7 @@ export async function loadFleetState(state) {
 }
 
 async function saveFleetState(state) {
+  if (state.fleetReadFailed) throw new Error('Fleet state unavailable');
   const creds = await resolvedCreds();
   const body = new Blob([JSON.stringify(state.fleet, null, 2)], { type: 'application/json' });
   await putS3Object(creds, {
@@ -455,7 +422,7 @@ const ORDER = { review: 0, ready: 1, need_pkg: 2, testing: 3, waiting: 4 };
 export function viewFleet(state, api) {
   const fleet = state.fleet || emptyFleet();
   const actor = actorOf(state);
-  const canAct = personCanAct(fleet, actor);
+  const canAct = !state.fleetReadFailed && personCanAct(fleet, actor);
   const filter = state.fleetFilter || { device: '', code: '', q: '' };
   const jobs = fleet.jobs || [];
   const waiting = jobs.filter((j) => j.state === 'WAITING_BRAIN').length;
@@ -654,15 +621,8 @@ export function viewFleet(state, api) {
     return true;
   };
 
-  const requestShip = async (deviceId) => {
-    const dev = (state.devices || []).find((d) => d.id === deviceId || d.uuid === deviceId || d.deviceUuid === deviceId);
-    const uuid = (dev && (dev.uuid || dev.deviceUuid)) || deviceId;
-    if (!uuid) { api.toast(label('fleetNeedDevice', '请先选择设备'), 'err'); return; }
-    await iotSend(uuid, 'requestLogShipCommand', { logShipService: { reason: 'manual' } });
-    api.toast(label('fleetShipAsked', '已要求设备立即上报'));
-  };
-
   const requestAnalysis = async () => {
+    if (!canAct) return;
     fleet.analysisRequestedAt = new Date().toISOString();
     fleet.analysisRequestedBy = actor;
     for (const job of fleet.jobs || []) {
@@ -675,7 +635,6 @@ export function viewFleet(state, api) {
   };
 
   state.fleetDraft = state.fleetDraft || { person: '', device: '', code: '' };
-  state.fleetShipDevice = state.fleetShipDevice || '';
 
   const openReport = (r) => { state.fleetReportView = r.reportId; api.render(); };
   const viewing = state.fleetReportView ? allReports.find((r) => r.reportId === state.fleetReportView) : null;
@@ -1093,9 +1052,7 @@ export function viewFleet(state, api) {
       h('div', { class: 'logs-dock', style: { padding: '0 0 6px' } },
         modeSeg,
         btn(label('fleetAskAnalysis', '请求分析'), () => requestAnalysis().catch((e) => api.toast((e && e.message) || String(e), 'err'))),
-        selectBox(state.fleetShipDevice, deviceOptions, (v) => { state.fleetShipDevice = v; },
-          label('fleetPickDevice', '选择设备…'), { field: false, style: { maxWidth: '260px' } }),
-        btn(label('fleetAskShip', '点名上报'), () => requestShip(state.fleetShipDevice).catch((e) => api.toast((e && e.message) || String(e), 'err'))),
+
       ),
       groupTitle(label('fleetAllowTitle', '白名单'), null),
       allowPanel('person', label('fleetPerson', '人员白名单'), 'fa-user',
@@ -1190,6 +1147,7 @@ export function viewFleet(state, api) {
     }) : null,
     modal,
     hero,
+    diagnostics(state, deviceOptions, canAct && !!state.fleet && !state.fleetReadFailed, id => deviceIsTest(fleet, id)),
     todoBar,
     todoList,
     advanced,

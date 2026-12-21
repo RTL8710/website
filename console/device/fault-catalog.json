@@ -1,5 +1,5 @@
 {
-  "catalogVersion": "1.3.3",
+  "catalogVersion": "1.3.4",
   "updatedAt": "2026-12-18",
   "notes": "Fault Catalog v1.3.3 — detectPolicy: logRegex only counts WARN+ lines (INFO is context); detect.logRegexAnyLevel for the few failures logged at INFO. Tightened KER_WATCHDOG_RESET / IDX_DB_LOCK / CAM_HAL_START_FAIL / CAM_INIT_FAIL / SYS_RSS_GUARD against real Orin logs. Fault Catalog v1.3.2 — P0 polish: alias IDX_CLOCK_REFUSE_WRITE → IDX_REFUSE_BAD_CLOCK, unique detect regex, probes for remaining autoEligible codes. Append-only codes.",
   "detectPolicy": {
@@ -6743,6 +6743,55 @@
       "autoEligible": false,
       "probe": null,
       "source": "explore-storage-soak"
+    },
+    {
+      "code": "OTA_ROLLED_BACK",
+      "category": "app",
+      "module": "ota",
+      "vendorStatus": "",
+      "severity": "critical",
+      "title": "OTA rolled back to previous version",
+      "title_i18n": {
+        "en": "OTA rolled back to previous version",
+        "zh": "OTA 失败已退回原版本"
+      },
+      "summary": "New firmware failed its trial (crash loop, no confirm within 300s, or interrupted install) and the guard restored the pre-upgrade files.",
+      "summary_i18n": {
+        "en": "New firmware failed its trial (crash loop, no confirm within 300s, or interrupted install) and the guard restored the pre-upgrade files.",
+        "zh": "新固件试运行失败（崩溃循环、300 秒内未确认或写盘被打断），守卫已恢复升级前的文件。"
+      },
+      "detect": {
+        "logRegex": "OTA: rolled back to previous version|OTA: rollback incomplete",
+        "healthCounter": "ota_rolled_back"
+      },
+      "evidence": [
+        "failedVersion",
+        "result",
+        "reason"
+      ],
+      "playbook": [
+        "读 ota/last_result 的 reason 与 version（失败的目标版本）。",
+        "读 ota/ota_apply.log 中 ota_guard 行：crash loop / not confirmed / install interrupted。",
+        "按 reason 排查新版本：crash.log 抓栈、缺 so、配置不兼容；修复后重新灰度。",
+        "result=rollback_failed 时备份不完整，需人工恢复（ota/backup/<epoch>/restore.list）。"
+      ],
+      "playbook_i18n": {
+        "en": [
+          "Read reason and version (the failed target) in ota/last_result.",
+          "Check ota_guard lines in ota/ota_apply.log: crash loop / not confirmed / install interrupted.",
+          "Investigate the new build per reason (crash.log stack, missing .so, incompatible config), then re-run the canary.",
+          "result=rollback_failed means the backup was incomplete; restore manually from ota/backup/<epoch>/restore.list."
+        ],
+        "zh": [
+          "读 ota/last_result 的 reason 与 version（失败的目标版本）。",
+          "读 ota/ota_apply.log 中 ota_guard 行：crash loop / not confirmed / install interrupted。",
+          "按 reason 排查新版本：crash.log 抓栈、缺 so、配置不兼容；修复后重新灰度。",
+          "result=rollback_failed 时备份不完整，需人工恢复（ota/backup/<epoch>/restore.list）。"
+        ]
+      },
+      "autoEligible": false,
+      "probe": null,
+      "source": "ota-trial-guard"
     },
     {
       "code": "OTA_BUSY_REJECT",
