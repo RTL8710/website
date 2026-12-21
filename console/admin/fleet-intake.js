@@ -67,7 +67,7 @@ export function selectRows(rows,ids,scan,now=Date.now(),limit=20) {
   }).sort((a,b)=>Date.parse(a.lastModified)-Date.parse(b.lastModified)||a.key.localeCompare(b.key)).slice(0,limit);
 }
 
-export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnored=()=>false) {
+export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnored=()=>false,closedAt=()=>0) {
   const settings=policy(fleet.taskPolicy);
   const taskScan=structuredClone(fleet.taskScan || {start:now-day,marks:{},hits:{}});
   const reports=[...fleet.reports], jobs=[...fleet.jobs];
@@ -92,6 +92,13 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
       const key=id+':'+f.code;
       const hit=taskScan.hits[key] ||= {last:0,count:0};
       if (f.updatedAt<=hit.last) continue;
+      const closed=closedAt(id,f.code);
+      if (closed && f.updatedAt*1000<=closed) continue;
+      if (closed && hit.opened<=closed && !(hit.since>closed)) {
+        hit.count=0;
+        hit.last=Math.max(hit.last,Math.floor(closed/1000));
+      }
+      const evidenceTruncated=batch.truncated===true;
       // Overlapping snapshots do not identify individual events. Count only the proven new endpoint.
       const n=f.firstSeenAt<=hit.last ? 1 : f.count;
       hit.last=f.updatedAt;
@@ -101,14 +108,14 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
         r.devices[0]===id && r.findings[0].code===f.code && !isTerminal(r));
       if (pos>=0) {
         const r=reports[pos], prev=r.findings[0];
-        const finding={...prev,lastSeen,count:prev.count+n,severity:rank[severity]>rank[prev.severity]?severity:prev.severity};
-        reports[pos]={...r,findings:[finding],updatedAt:date,objectKey:row.key};
+        const finding={...prev,firmwareVersion:typeof batch.firmwareVersion==="string"?batch.firmwareVersion.slice(0,72):prev.firmwareVersion,lastSeen,count:prev.count+n,severity:rank[severity]>rank[prev.severity]?severity:prev.severity};
+        reports[pos]={...r,findings:[finding],updatedAt:date,objectKey:row.key,evidenceTruncated};
         merged++;
         continue;
       }
-      if (hit.opened && at-hit.opened<rule.cooldownMin*60000) continue;
+      if (hit.opened>closed && at-hit.opened<rule.cooldownMin*60000) continue;
       if (!hit.count || at-hit.since>=day) {
-        hit.since=at; hit.first=f.firstSeenAt; hit.count=0; hit.severity=severity;
+        hit.since=at; hit.first=f.firstSeenAt*1000<=closed?f.updatedAt:f.firstSeenAt; hit.count=0; hit.severity=severity;
       }
       hit.count+=n;
       if (rank[severity]>rank[hit.severity]) hit.severity=severity;
@@ -118,7 +125,7 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
       const finding={code:f.code,module,deviceId:id,firmwareVersion:version,count:hit.count,severity:hit.severity,
         firstSeen:new Date(hit.first*1000).toISOString(),lastSeen};
       reports.push({source:'device',reportId,jobId,status:'WAIT_CONFIRM',actionLevel:'needs_confirm',
-        devices:[id],firmwareVersions:version?{[version]:1}:{},updatedAt:date,objectKey:row.key,
+        devices:[id],firmwareVersions:version?{[version]:1}:{},updatedAt:date,objectKey:row.key,evidenceTruncated,
         findings:[finding],summary:'设备自诊断 · '+module+' · '+f.code});
       jobs.push({source:'device',jobId,deviceId:id,state:'WAIT_CONFIRM',watermark:date,batchIds:[]});
       hit.count=0; hit.opened=at; created++;

@@ -7,7 +7,7 @@ import { registerHooks } from 'node:module';
 const mocks = {
   '../config.js': "export const COGNITO={region:'test'}, S3_BUCKET='fixture'",
   '../lib/auth.js': "export const resolvedCreds=async()=>({accessKeyId:'mock'})",
-  '../lib/sigv4.js': 'export const getS3Object=(_,o)=>globalThis.readIndex(o), listS3Objects=(_,o)=>globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=(_,url)=>url+"?X-Amz-Signature=mock"',
+  '../lib/sigv4.js': 'export const getS3Object=(_,o)=>o.key.endsWith("/operations.json")?(globalThis.readOpsFixture?.(o)??Promise.reject(Error("S3 GET 404: NoSuchKey"))):globalThis.readIndex(o), listS3Objects=(_,o)=>o.prefix?.endsWith("/operations.json")?{items:globalThis.readOpsFixture?[{key:o.prefix}]:[]}:globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=(_,url)=>url+"?X-Amz-Signature=mock"',
   '../lib/iot-rpc.js': 'export const sendCommand=(...args)=>globalThis.testCommand(...args)',
   '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}})',
   './i18n.js': "export const getLang=()=> 'zh', t=k=>k",
@@ -102,6 +102,7 @@ test('reopening fleet conditionally writes timeout once and never displays a con
     };
     await loadFleetState(state,()=>rendered.resolve());
     await rendered.promise;
+    await state.fleetRequest.otaDone;
     assert.equal(state.fleet.verdicts.length,conflict?0:1);
     assert.equal(state.fleetRequest.etag,conflict?'"original"':'"next"');
     assert.match(render(state),conflict?/状态冲突/:/验证超时/);
@@ -598,4 +599,14 @@ test('standalone ready task is removable but an active test is not',async()=>{
   assert.match(render(state),/移出待下发/);
   f.campaigns.push({objectKey:'solo',state:'OTA_TEST',campaignId:'test'});
   assert.doesNotMatch(render(state),/移出待下发/);
+});
+test('ledger errors block automated intake without blocking diagnostics',async()=>{
+  globalThis.readOpsFixture=async()=>{throw Error('S3 GET 403: denied')};
+  globalThis.readIndex=async()=>index();
+  try {
+    const state={...makeState(),tab:'fleet',devices:[{uuid:'robot'}]};
+    await loadFleetState(state);await state.fleetRequest.scanDone;
+    assert.equal(state.fleetRequest.opsError,true);
+    assert.match(renderDiagnostics(state),/ALLOWED/);
+  } finally {delete globalThis.readOpsFixture;}
 });

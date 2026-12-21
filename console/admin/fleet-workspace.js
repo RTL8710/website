@@ -101,7 +101,8 @@ export function workspace(ctx) {
       onclick:()=>jump('tasks',active?'all':k)},icon(types[k][1]),h('span',{},types[k][0]),h('strong',{},String(n)));
   }));
   const tabs = choices([
-    ['tasks',tr('任务中心','Tasks'),'list-check'],['diag',tr('远程诊断','Diagnostics'),'stethoscope'],
+    ['ops',tr('运维总览','Operations'),'chart-line'],['tasks',tr('任务中心','Tasks'),'list-check'],
+    ['tickets',tr('故障工单','Tickets'),'clipboard-list'],['diag',tr('远程诊断','Diagnostics'),'stethoscope'],
     ['upgrade',tr('升级管理','Upgrades'),'rocket'],['guides',tr('故障知识库','Knowledge base'),'book-medical'],['history',tr('历史记录','History'),'clock-rotate-left'],
     ['settings',tr('系统设置','Settings'),'gear'],
   ],ui.tab,tab=>jump(tab),true);
@@ -240,7 +241,7 @@ export function workspace(ctx) {
           : muted(tr('暂无测试升级。手动下发候选包后，这里会显示验证进度和结果。','Dispatch a candidate to see verification results here.')),
         tests.length ? pages(tests,ui.tests,api.render,timeline) : null));
   }
-  const body = {tasks,guides:ctx.guides,diag:diagnostics,upgrade:upgrades,settings,
+  const body = {tasks,ops:()=>ctx.operations(true),tickets:()=>ctx.operations(false),guides:ctx.guides,diag:diagnostics,upgrade:upgrades,settings,
     history:()=>historyPanel(ctx,ui,byReport,timeline,view,title)}[ui.tab]();
   return h('div',{class:'fw-stack'},stats,tabs,body);
 }

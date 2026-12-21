@@ -119,3 +119,19 @@ test('ignore uses fault timestamp, clears pending hits and consumes the snapshot
   assert.equal(fresh.reports.length,0);
   assert.equal(step(fresh,13).reports[0].findings[0].count,2);
 });
+test('closure isolates late evidence and allows real recurrence within cooldown',()=>{
+ const fleet=step(empty(),1);
+ const closed=base+9000;
+ const scan=(f,n,b)=>intake(f,[{row:row(n),batch:b}],base+n*1000,
+   r=>r.reportId===fleet.reports[0].reportId,()=>false,()=>closed).fleet;
+ const old=scan(fleet,10,sample(8));
+ assert.deepEqual(old.reports,fleet.reports);
+ const batch=sample(12,8);
+ batch.diagnosis.faults[0].firstSeenAt=base/1000+5;
+ batch.truncated=true;
+ const next=scan(old,12,batch);
+ assert.equal(next.reports.length,2);
+ assert.equal(next.reports[1].findings[0].count,1);
+ assert.equal(next.reports[1].evidenceTruncated,true);
+ assert.equal(scan(next,13,sample(13)).reports.length,2);
+});

@@ -1857,3 +1857,20 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
 .fw-rule .fw-controls label:has(:checked){background:var(--acc-soft);color:var(--accent)}
 .fw-rule input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
 .fw-rule .fw-alert:empty{display:none}
+
+/* Operations: ticket history, filters and summary */
+.ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px}
+.ops-stat,.ops-ticket{background:var(--fill-md);border:1px solid var(--border);border-radius:14px;color:inherit;padding:14px}
+.ops-stat{display:grid;gap:6px;text-align:left;cursor:pointer}
+.ops-stat:hover,.ops-stat:focus-visible{border-color:var(--accent)}
+.ops-stat strong{font-size:24px;font-variant-numeric:tabular-nums}
+.ops-ticket,.ops-form,.ops-ticket li{display:grid;min-width:0;gap:10px;overflow-wrap:anywhere}
+.ops-ticket{margin:14px 0}
+.ops-ticket li{padding:10px 0;border-bottom:1px solid var(--border);gap:4px;white-space:pre-wrap}
+.ops-ticket ol{padding:0;margin:0}
+.ops-ticket summary{cursor:pointer;color:var(--accent)}
+.ops-form [hidden]{display:none}
+.ops-form :is(select,textarea){box-sizing:border-box;max-width:100%;font:inherit;color:inherit;border:1px solid var(--border);background:var(--bg1);padding:9px 12px;border-radius:10px}
+.ops-form textarea{width:100%;resize:vertical}
+.ops-form label{font-size:13px;line-height:1.5}
+.ops-form [role=alert]:empty{display:none}

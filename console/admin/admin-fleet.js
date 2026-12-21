@@ -1,9 +1,11 @@
+import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
+import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
 import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 // Fleet index, permissions and actions. The workspace renders one section at a time.
 import { policyPanel } from './fleet-policy.js?v=20261221m';
-import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221m';
+import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221n';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261221m';
+import { workspace } from './fleet-workspace.js?v=20261221n';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -128,8 +130,23 @@ export async function loadFleetState(state, onCatalogReady) {
         }
       }).catch(() => {});
   }
+  // Independent ledger. A permissions error never blocks access to diagnostics or OTA.
+  request.cases=[];
+  request.opsDone=(async()=>{
+    try {
+      const creds=await resolvedCreds();
+      if (!currentRequest(state,request)) return;
+      const base={bucket:request.bucket,region:request.region};
+      const ops=await readOps(opts=>getS3Object(creds,{...base,...opts}),opts=>listS3Objects(creds,{...base,...opts}));
+      if (!currentRequest(state,request)) return;
+      request.ops=ops;
+      request.cases=ops.data.cases.filter(c=>c.status==='published');
+    } catch { request.opsError=true; }
+    if (currentRequest(state,request)) onCatalogReady?.();
+  })();
   watchTests(state,onCatalogReady);
-  request.scanDone=request.otaDone ? request.otaDone.then(()=>currentRequest(state,request) && scanTasks(state,onCatalogReady)) : scanTasks(state,onCatalogReady);
+  request.scanDone=Promise.all([request.opsDone,request.otaDone]).then(()=>
+    currentRequest(state,request) && scanTasks(state,onCatalogReady));
   return state.fleet;
 }
 
@@ -140,7 +157,7 @@ async function scanTasks(state,render) {
     state.tab==='fleet' && (!state.fleetUI || state.fleetUI.tab==='tasks') &&
     !request.stale && !request.saving && !state.fleetModal && !state.fleetReportView &&
     fleet.mode!=='paused' && personCanAct(fleet,request.actor);
-  if (!live() || request.scanning) return;
+  if (!live() || request.scanning || !request.ops || request.opsBusy) return;
   const ids=new Set((state.devices||[]).map(d=>d.uuid||d.deviceUuid||d.id).filter(Boolean));
   if (!ids.size) { request.scanNote='未取得设备列表，暂未检查新诊断。'; return; }
   request.scanning=true;
@@ -178,7 +195,7 @@ async function scanTasks(state,render) {
           return bytes;
         });
         // No raw event text is needed past validation.
-        entries.push({row,batch:{deviceId:id,firmwareVersion:batch.firmwareVersion,diagnosis:batch.diagnosis}});
+        entries.push({row,batch:{deviceId:id,firmwareVersion:batch.firmwareVersion,diagnosis:batch.diagnosis,truncated:batch.truncated}});
       } catch {
         if (!downloaded && !(row.size>2097152)) { failed=true; break; }
         // Isolate corrupt or oversized objects so a single bad upload cannot block the fleet.
@@ -187,7 +204,9 @@ async function scanTasks(state,render) {
       }
     }
     if (!live()) return;
-    const result=intake(fleet,entries,now);
+    const ops=request.ops.data;
+    const result=intake(fleet,entries,now,r=>finished(ops,r,now),
+      (id,code,seconds)=>ignored(ops,id,code,seconds*1000),(id,code)=>closedAt(ops,id,code));
     if (entries.length) {
       const next=result.fleet;
       if (result.created || result.merged)
@@ -255,7 +274,7 @@ export function watchTests(state,render) {
     if (live() && fleet.campaigns.some(pending) && (!request.warning || withinWindow()))
       request.otaTimer = setTimeout(()=>watchTests(state,render),30000);
   };
-  if (request.scanning || request.saving || state.fleetModal) return schedule();
+  if (request.opsBusy || request.scanning || request.saving || state.fleetModal || state.fleetReportView) return schedule();
   request.checking = true;
   request.otaDone = (async()=>{
     let changed = false, warning = '';
@@ -446,7 +465,7 @@ function section(title, ...kids) {
     ...kids);
 }
 
-function reportModal(r, { state, close, approve, requestAI, ai }) {
+function reportModal(r, { state, panels, close, approve, requestAI, ai }) {
   const findings = r.findings || [];
   const actions = r.actions || [];
   const proposed = r.proposedCodes || [];
@@ -502,6 +521,7 @@ function reportModal(r, { state, close, approve, requestAI, ai }) {
       decided ? h('div', { class: 'faint', style: { marginTop: '4px', fontSize: '12px' } },
         label('fleetDecidedBy', '审批'), ': ', r.approvedBy || '—', ' · ', fmtTime(r.approvedAt)) : null,
 
+      ...panels,
       ai ? section('AI 深度分析', h('div',{},ai.result || ({WAITING_BRAIN:'已请求，等待人工分析服务接单',ANALYZE:'分析中',AI_FAILED:'分析未完成，请重新请求'})[ai.state] || ai.state)) : null,
       requestAI ? btn('请求 AI 深度分析',requestAI) : null,
       r.summary ? section(label('fleetSummary', '结论摘要'),
@@ -653,6 +673,17 @@ export function viewFleet(state, api) {
   };
 
   const stageMap = new Map(allReports.map((r) => [r.reportId, stageOf(fleet, r)]));
+  const ops=state.fleetRequest.ops?.data||emptyOps();
+  const rows=tickets(fleet,ops);
+  for (const row of rows) {
+    row.model=(state.devices||[]).find(d=>(d.uuid||d.deviceUuid||d.id)===row.device)?.modelName || '';
+  }
+  for (const r of allReports) {
+    const stage=stageMap.get(r.reportId);
+    if (['review','need_pkg','ready'].includes(stage.key) && finished(ops,r)) {
+      stageMap.set(r.reportId,{key:'inactive',label:getLang().startsWith('zh')?'工单已移出':'Inactive ticket'});
+    }
+  }
   const activeReports = allReports.filter(r=>ACTIVE_KEYS.includes(stageMap.get(r.reportId).key));
   const setMode = async (mode) => {
     if (!canAct) { api.toast(label('fleetNeedPerson', '不在人员白名单，不能改模式'), 'err'); return; }
@@ -1268,11 +1299,34 @@ export function viewFleet(state, api) {
         codeOptions, label('fleetPickCode', '选择故障码…'))));
 
   const request = state.fleetRequest;
+  async function saveTicket(row,input) {
+    const guard=()=>canAct && currentRequest(state,request) && state.fleet===fleet &&
+      personCanAct(fleet,actor) && !request.stale && !request.opsError && request.ops?.data===ops;
+    if (!guard() || request.opsBusy || request.scanning || request.saving || request.checking)
+      throw Error(zh?'正在同步或工单已变化，请稍后刷新重试':'Busy or stale. Refresh and retry.');
+    const next=change(ops,row,input,actor);
+    request.opsBusy=true;
+    try {
+      const creds=await resolvedCreds();
+      if (!guard()) return;
+      const snapshot=await saveOps(request.ops,next,o=>putS3Object(creds,{bucket:request.bucket,region:request.region,...o}));
+      if (!guard()) return;
+      request.ops=snapshot;
+      request.cases=next.cases.filter(c=>c.status==='published');
+      api.toast(zh?'处理记录已保存':'Action saved');
+    } catch {
+      request.opsError=true;
+      throw Error(zh?'保存冲突或网络异常，未确认写入。请刷新后核对。':'Write not confirmed. Refresh and check.');
+    } finally {request.opsBusy=false;}
+    api.render();
+  }
+  const panels=viewing && request.ops ? rows.filter(row=>row.r===viewing).map(row=>
+    ticketPanel({row,zh,canAct:canAct&&!request.opsError,save:saveTicket,policy:fleet.taskPolicy,busy:request.opsBusy})):[];
   const ai=viewing && jobs.filter(j=>j.source==='manual-ai' && j.parentReportId===viewing.reportId).at(-1);
   const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
   return h('div', { class: 'logs-page fleet-page' },
-    viewing ? reportModal(viewing, { state,
+    viewing ? reportModal(viewing, { state, panels,
       close: () => { state.fleetReportView = null; api.render(); },
       ai, requestAI:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused' &&
         (!ai || ai.state==='AI_FAILED') ? ()=>requestAnalysis(viewing) : null,
@@ -1280,12 +1334,15 @@ export function viewFleet(state, api) {
     }) : null,
     modal,
     hero,
+    request.opsError ? h('div',{class:'fw-alert',role:'alert'},zh?'工单记录读取失败或状态冲突，已暂停新建工单。请刷新重试。':'Ticket ledger unavailable. Intake paused. Refresh to retry.') : null,
     request.stale || request.warning ? h('div',{class:'fw-alert',role:'alert'},
       request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
     workspace({state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
       openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,
       deviceOptions,codeOptions,waiting,observeN,
       scan:()=>{request.scanDone=scanTasks(state,api.render);},scanNote:request.scanning ? (zh?'正在检查新增诊断…':'Checking new diagnoses…') : request.scanNote,
+      operations:overview=>request.ops ? opsPage({state,zh,rows,devName,openReport,render:api.render,overview})
+        : metaText(request.opsError?(zh?'工单暂不可用':'Unavailable'):(zh?'正在读取工单…':'Loading tickets…')),
       guides:()=>knowledgeBase({state,catalog:state.fleetFaultCatalog,zh,cases:request.cases,render:api.render}),
       diagnostics:()=>diagnostics(state,deviceOptions,canAct,id=>deviceIsTest(fleet,id))}),
   );
