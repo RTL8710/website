@@ -1,4 +1,4 @@
-import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261221q';
+import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222a';
 import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
 import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
 import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
@@ -318,6 +318,7 @@ export function watchTests(state,render) {
             key=>getS3Object(creds,{bucket,region,key}));
           if (!live() || blocked() || request.saving) break;
           if (v) results.push({campaign:{...c},verdict:v});
+          else (request.otaChecks ??= new Map()).set(c.campaignId,Date.now());
         } catch (_) { warning = '回执读取或校验失败，请检查存储权限、网络和设备时间。'; }
       }
       if (results.length && live() && !request.saving && !blocked()) {
@@ -1135,7 +1136,7 @@ export function viewFleet(state, api) {
     return modalShell(zh?'测试升级进度':'Test upgrade progress',[
       h('div',{class:'fw-between ft-device'},h('strong',{},devName(track.deviceId)),
         h('span',{},(track.from?track.from+' → ':'')+track.version)),
-      transferView({track:track.restored?null:track,c,v,zh,warning:request.warning}),
+      transferView({track:track.restored?null:track,c,v,zh,warning:request.warning,request}),
     ],[
       active?btn(zh?'核查回执':'Check receipt',()=>watchTests(state,api.render)):null,
       btn(track.busy?(zh?'正在下发…':'Dispatching…'):active?(zh?'后台跟踪':'Track in background'):(zh?'关闭':'Close'),
@@ -1150,7 +1151,7 @@ export function viewFleet(state, api) {
       api.render();
     };
     return h('div',{class:'ft-row'},
-      transferView({track,c,v,zh,compact:true,warning:request.warning}),
+      transferView({track,c,v,zh,compact:true,warning:request.warning,request}),
       btn(v?(zh?'查看结果':'View result'):(zh?'查看进度':'View progress'),open));
   };
 

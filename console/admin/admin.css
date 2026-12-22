@@ -1890,7 +1890,10 @@ html[data-theme="light"] .diag-result .bad{color:#be123c}
 .ft-steps li{display:flex;align-items:center;gap:10px}
 .ft-steps span{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;font-size:12px;background:color-mix(in srgb,currentColor 10%,transparent)}
 .ft-steps .done span{color:var(--fw-green)}
-.ft-steps .problem{color:var(--fw-red)}
+.ft-steps .problem{color:var(--fw-gold)}
+.ft-stages{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding-block:12px;border-block:1px solid var(--border)}
+.ft-stages .current span{background:color-mix(in srgb,var(--accent) 18%,transparent)}
+@media(max-width:420px){.ft-stages{grid-template-columns:1fr}}
 .ft-steps .current,.ft-steps .problem{font-weight:650}
 .ft-compact .ft-body{gap:5px}
 .ft-compact .ft-head{font-size:14px}

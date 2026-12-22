@@ -15,7 +15,7 @@ const phases = [
 const index = key => phases.findIndex(([id])=>id===key);
 export function advance(track,phase,progress=null) {
   if (index(phase)<index(track.phase)) return;
-  if (track.phase===phase && progress<track.progress) return;
+  if (track.phase===phase && (progress===track.progress || progress<track.progress)) return;
   Object.assign(track,{phase,progress,updated:Date.now()});
 }
 
@@ -30,7 +30,20 @@ export function updateTransfer(track,data) {
     return;
   }
   if (!Number.isFinite(p.progress) || p.progress<0 || p.progress>100) return;
-  if (p.status===4) advance(track,'download',p.progress);
+  if (p.status===4 && index(track.phase)<=index('download')) {
+    // Older firmware can inherit COMPLETE/100 for the entire next transfer.
+    // Keep the last measured value separate from the unverified boundary.
+    if (p.progress===100) {
+      if (track.downloadBoundary) return;
+      if (track.phase!=='download') advance(track,'download');
+      track.downloadBoundary=true;
+      track.updated=Date.now();
+    } else {
+      if (track.downloadBoundary && (track.progress>0 || !p.progress)) return;
+      track.downloadBoundary=false;
+      advance(track,'download',p.progress);
+    }
+  }
   if ([1,2,3].includes(p.status)) advance(track,'install',p.progress);
   if (p.status===6) advance(track,'trial');
 }
@@ -40,7 +53,7 @@ function elapsed(ms) {
   return [Math.floor(sec/60),sec%60].map(v=>String(v).padStart(2,'0')).join(':');
 }
 
-export function transferView({track,c,v,zh,compact=false,warning}) {
+export function transferView({track,c,v,zh,compact=false,warning,request}) {
   const tr=(cn,en)=>zh?cn:en;
   const start=c?Date.parse(c.createdAt):track?.start;
   const end=v && (v.resultAt*1000 || Date.parse(v.at));
@@ -50,41 +63,67 @@ export function transferView({track,c,v,zh,compact=false,warning}) {
     const now=Date.now(), age=now-(track?.updated || start);
     const phase=track?.phase || 'receipt';
     const pos=index(phase);
-    const pct=track?.progress;
+    const boundary=phase==='download' && track.downloadBoundary;
+    const unknown=boundary && !track.progress;
+    const pct=boundary || (phase==='download' && !track.progress) ? null : track?.progress;
+    const lastCheck=request?.otaChecks?.get(c?.campaignId);
     const failed=track?.error;
+    const trialWaiting=phase==='trial' && age>=150000;
     const stalled=age>=30000 && ['download','install','send'].includes(phase);
-    const issue=final?!ok:!!(failed || track?.failure || warning || stalled || (track?.uncertain && phase==='send'));
-    const title=final && !failed ? (ok?tr('升级成功 · 已转正','Upgrade confirmed'):tr('升级结果需核查','Check result'))
+    const issue=final?!ok:!!(failed || track?.failure || warning || trialWaiting || stalled || (track?.uncertain && phase==='send'));
+    const title=final ? (ok?tr('升级成功 · 已转正','Upgrade confirmed')
+        : v.outcome==='rolled_back'?tr('升级已回滚','Rolled back')
+        : v.outcome==='timeout'?tr('验证超时','Verification timed out')
+        : tr('升级结果需核查','Check result'))
+      : track?.failure ? tr('设备报告升级失败','Device reported failure')
+      : trialWaiting ? tr('等待升级回执','Awaiting receipt')
+      : unknown ? tr('下载进度待确认','Download progress unverified')
+      : boundary ? tr('等待安装确认','Waiting for installation')
       : phase==='send' && track?.accepted ? tr('设备已受理','Command accepted')
       : tr(phases[pos][1],phases[pos][2])+(failed?tr('失败',' failed'):'');
     let note='';
-    if (final) note=failed || v.summary;
+    if (final) note=failed && ['unarmed','rejected'].includes(v.outcome) ? failed : v.summary;
     else if (failed) note=failed;
     else if (warning) note=warning;
-    else if (track?.failure) note=tr('设备报告升级失败，等待回执确认原因。','Device reported failure. Awaiting receipt.');
+    else if (track?.failure) note=tr('等待回执确认原因，请勿重复下发。','Awaiting receipt. Do not resend.');
     else if (phase==='send' && track.uncertain) note=tr('未收到下发应答，设备可能已开始升级。请勿重复下发，等待回执。','No acknowledgement. Do not resend. Waiting for receipt.');
+    else if (trialWaiting) note=tr('试运行结果尚未返回。请核查设备在线状态和实际版本，勿重复下发。','Trial result pending. Check connectivity and installed version. Do not resend.');
+    else if (boundary && stalled) note=tr('进度暂未更新，等待安装状态。请勿重复下发。','No progress change. Awaiting installation status. Do not resend.');
+    else if (unknown) note=tr('设备已响应，下载比例暂不可靠。收到安装状态后会自动更新。','Device responded. The download percentage is unreliable. Waiting for installation status.');
+    else if (boundary) note=tr('设备已报告下载结束，尚未收到安装状态。','Download reported complete. Awaiting installation status.');
     else if (stalled) note=tr('进度暂未更新，请检查设备网络。仍在等待回执，请勿重复下发。','No recent update. Check connectivity and wait for the receipt.');
-    else if (phase==='trial') note=tr('安装完成，等待重启与试运行回执。期间可能短暂离线。','Installed. Reconnection and trial confirmation pending.');
+    else if (phase==='trial') note=tr('固件已写入。设备重启后通常需试运行约 2 分钟，收到回执后确认结果。','Firmware written. Allow about 2 minutes after restart for trial verification.');
     else if (phase==='receipt') note=tr('任务已登记，等待设备回执。如已下发，请勿重复操作。','Registered. Awaiting device receipt. Do not resend.');
     else if (phase==='send' && track.accepted) note=tr('设备已受理，等待下载进度。','Accepted. Waiting for download progress.');
-    else if (phase==='download') note=tr('下载进度由设备上报，安装进度单独计算。','Device download progress. Installation is tracked separately.');
+    else if (phase==='download') note=tr('仅显示下载进度，安装将单独计量。','Device download progress. Installation is tracked separately.');
     else if (phase==='install') note=tr('正在处理固件，请保持供电。','Keep the device powered on.');
     else if (age>=12000) note=tr('仍在等待响应，请检查网络。','Waiting for a response. Check the network.');
     const showBar=!final && !failed && !track?.failure && Number.isFinite(pct);
-    const tone=issue?'issue':ok?'ready':'testing';
+    const stepOffset=pos>=index('download') ? index('download') : 0;
+    const tone=ok?'ready':final || failed || track?.failure?'issue':issue || boundary?'waiting':'testing';
+    const ageText=age<1000?tr('刚刚','just now'):age<60000?
+      Math.floor(age/1000)+tr(' 秒前','s ago'):elapsed(age)+tr(' 前',' ago');
     return [
       h('div',{class:'fw-between ft-head fw-'+tone},
         h('strong',{role:'status'},title),
         showBar?h('strong',{},pct+'%'):null),
       showBar?h('progress',{max:100,value:pct,'aria-label':title}):null,
       note?h('div',{class:issue?'ft-warning':'fw-muted',role:issue?'alert':null},note):null,
-      !compact && track && !final?h('ol',{class:'ft-steps'},...phases.map(([id,cn,en],i)=>
-        h('li',{class:i<pos?'done':i===pos?(issue?'problem':'current'):'','aria-current':i===pos?'step':null},
-          h('span',{},i<pos?'✓':String(i+1)),tr(cn,en)))):null,
+      !compact && final && v.firmwareVersion?h('div',{class:'fw-between fw-muted'},
+        h('span',{},tr('实际版本 ','Installed version ')+v.firmwareVersion),
+        Number.isInteger(v.bootAttempts)?h('span',{},tr('启动次数 ','Boot attempts ')+v.bootAttempts):null):null,
+      !compact && track && !final?h('ol',{class:'ft-steps'+(stepOffset?' ft-stages':'')},
+        ...(stepOffset?phases.slice(stepOffset):phases.slice(0,index('download'))).map(([id,cn,en],i)=>{
+          const current=id===phase, done=i+stepOffset<pos;
+          return h('li',{class:done?'done':current?(issue?'problem':'current'):'','aria-current':current?'step':null},
+            h('span',{},done?'✓':String(i+1)),tr(cn,en));
+        })):null,
       h('div',{class:'fw-between fw-muted'},
         Number.isFinite(start) && (!final || end>=start) ? h('span',{},(c?tr('登记后耗时 ','Since registration '):tr('已耗时 ','Elapsed '))+elapsed((end||failed&&track.updated||now)-start)):null,
-        !final && !failed && track?h('span',{},tr('最近更新 ','Updated ')+elapsed(age)+tr(' 前',' ago')):null,
+        !final && !failed && track?h('span',{},tr('进度变化 ','Progress changed ')+ageText):null,
         !compact && c && !final?h('span',{},tr('验证截至 ','Verify by ')+new Date(c.verifyUntil).toLocaleTimeString()):null),
+      !compact && !final && lastCheck && !warning?h('div',{class:'fw-muted'},
+        tr('上次核查 ','Last checked ')+new Date(lastCheck).toLocaleTimeString()+tr(' · 暂无回执',' · No receipt yet')):null,
     ].filter(Boolean);
   }
   const body=h('div',{class:'ft-body'},...content());

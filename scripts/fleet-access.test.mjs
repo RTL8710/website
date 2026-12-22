@@ -21,6 +21,7 @@ const hooks = registerHooks({
   },
 });
 const {loadFleetState,viewFleet,applyFleetOtaPush,watchTests} = await import('../console/admin/admin-fleet.js');
+const {advance,updateTransfer,transferView}=await import('../console/admin/fleet-progress.js');
 hooks.deregister();
 const makeState = (account='ops')=>({session:{account},fleetFaultCatalog:[{code:'A'}]});
 const index = (id='ops')=>Buffer.from(JSON.stringify({
@@ -698,4 +699,38 @@ test('lost OTA response is ambiguous, the UI keeps tracking and never repeats th
     clearTimeout(state.fleetRequest.otaTimer);
     delete globalThis.testCommand;
   }
+});
+
+test('legacy OTA starts at 100%, receipts and progress must not be inferred from duplicate messages',async()=>{
+  const track={uuid:'robot',id:'test',start:Date.now()-61000,sent:true};
+  advance(track,'send');
+  const paint=(v)=>JSON.stringify(transferView({track,zh:true,v}));
+  const push=(status,progress)=>updateTransfer(track,{method:'updateRemoteOtaStatusCommand',deviceUuid:'robot',
+    params:{remoteOtaStatus:{status,progress,type:'system'}}});
+  push(4,100);
+  assert.match(paint(),/下载进度待确认/);
+  assert.doesNotMatch(paint(),/100%|progressbar|升级成功/);
+  track.updated=Date.now()-32000;
+  const old=track.updated;
+  push(4,100);
+  assert.equal(track.updated,old);
+  assert.match(paint(),/进度暂未更新/);
+  push(4,75);
+  assert.match(paint(),/75%/);
+  push(4,100);
+  assert.match(paint(),/等待安装确认/);
+  assert.doesNotMatch(paint(),/100%/);
+  push(1,0);
+  assert.match(paint(),/0%/);
+  push(2,71);
+  push(4,100);
+  assert.match(paint(),/71%/);
+  push(6,100);
+  assert.match(paint(),/重启与试运行/);
+  assert.doesNotMatch(paint(),/升级成功|100%/);
+  track.updated=Date.now()-151000;
+  assert.match(paint(),/等待升级回执/);
+  assert.doesNotMatch(paint(),/升级成功|升级失败/);
+  assert.match(paint({outcome:'rolled_back',firmwareVersion:'1.3.3',summary:'已回滚'}),/已回滚/);
+  assert.match(paint({outcome:'confirmed',firmwareVersion:'1.3.4',summary:'版本一致'}),/升级成功/);
 });
