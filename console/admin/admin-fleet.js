@@ -7,13 +7,13 @@ import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 import { policyPanel } from './fleet-policy.js?v=20261221m';
 import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221n';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261222c';
+import { workspace } from './fleet-workspace.js?v=20261222e';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds, currentIdToken } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
-import { filenameVersion, packageManifest } from './fleet-package.js?v=20261221h';
+import { filenameVersion, packageManifest, packageBuildType, buildBadge } from './fleet-package.js?v=20261222e';
 import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261222b';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js?v=20261221q';
 import { h } from '../lib/ui.js';
@@ -879,10 +879,11 @@ export function viewFleet(state, api) {
     api.render();
     const field = standalone ? 'standaloneCandidates' : 'candidates';
     const next = {...fleet, audit:[...fleet.audit],
-      [field]:fleet[field].filter(c=>c.packageVersion!==version || (!standalone && c.reportId!==reportId))};
+      [field]:fleet[field].filter(c=>c.packageVersion!==version ||
+        (standalone ? (c.deviceBuildType || '') !== draft.deviceBuildType : c.reportId!==reportId))};
     next[field].push({
       ...(standalone ? {standalone:true} : {reportId}),
-      packageVersion:version, objectKey:key, channel:'candidate', latestPackage:false,
+      packageVersion:version, deviceBuildType:draft.deviceBuildType, objectKey:key, channel:'candidate', latestPackage:false,
       builtAt:new Date().toISOString(),
     });
     if (!standalone) next.buildRequested = {reportId,version,at:new Date().toISOString(),by:actor};
@@ -1049,7 +1050,7 @@ export function viewFleet(state, api) {
     api.render();
   };
   const openDispatch = (r, cand) => {
-    state.fleetModal = {type:'dispatch',reportId:r?.reportId,standalone:r===null,version:cand.packageVersion,objectKey:cand.objectKey};
+    state.fleetModal = {type:'dispatch',reportId:r?.reportId,standalone:r===null,version:cand.packageVersion,deviceBuildType:cand.deviceBuildType,objectKey:cand.objectKey};
     state.fleetDispatchDraft = { deviceId: testDevices[0] ? testDevices[0].id : '', busy: false };
     api.render();
   };
@@ -1058,7 +1059,7 @@ export function viewFleet(state, api) {
     if (!file || d.busy || state.fleetUploadDraft !== d) return;
     const zh = getLang().startsWith('zh');
     const reportError = zh ? '请选择固件包，当前文件是测试报告。' : 'Select firmware instead of the test report.';
-    Object.assign(d,{file, version:filenameVersion(file.name), checking:true, verified:false, error:'', progress:0});
+    Object.assign(d,{file, version:filenameVersion(file.name), deviceBuildType:'', checking:true, verified:false, error:'', progress:0});
     if (/_test\.(?:tar\.gz|tgz)$/i.test(file.name)) {
       Object.assign(d,{checking:false, version:'', error:reportError});
       api.render();
@@ -1083,7 +1084,7 @@ export function viewFleet(state, api) {
             !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) {
           d.error = zh ? '请选择含有效版本号、需要重启的 system 或 all 固件包。' :
             'Select a rebootable system or all package with a valid version.';
-        } else d.verified = true;
+        } else Object.assign(d,{verified:true, deviceBuildType:packageBuildType(m)});
       }
     } catch (_) {
       if (d.file === file) d.error = zh ? '无法读取固件包，请检查文件是否完整。' : 'Unable to read the firmware archive.';
@@ -1255,14 +1256,15 @@ export function viewFleet(state, api) {
       [
         h('div', { class:'faint', style:{marginBottom:'14px',lineHeight:1.6} },
           state.fleetModal.standalone
-            ? text('无需关联报告。同版本将更新独立候选包，上传后须手动下发到白名单测试机。','No report required. Replaces the standalone candidate for this version. Dispatch manually to test devices.')
+            ? text('无需关联报告。同版本、同构建类型会更新原候选包，上传后须手动下发到白名单测试机。','No report required. Replaces the same version and build type only. Dispatch manually to test devices.')
             : label('fleetUploadHint', '对应报告 ') + (state.fleetModal.reportId || '') + label('fleetUploadHint2', '。只保存为候选包，不会推送给正式设备。')),
         h('div',{style:{display:'flex',gap:'12px',alignItems:'center',marginBottom:'14px'}},
           input,
           btn(d.file ? text('重新选择','Change file') : text('选择固件包','Choose firmware'),
             ()=>input.click(),{disabled:d.busy,style:{flexShrink:'0'}}),
           d.file ? h('div',{style:{minWidth:0,overflowWrap:'anywhere',fontSize:'13px'}},
-            d.file.name, h('div',{},metaText((d.file.size/1048576).toFixed(1)+' MiB')))
+            d.file.name, h('div',{},metaText((d.file.size/1048576).toFixed(1)+' MiB'),
+              !d.checking && !d.error ? buildBadge(h,d.deviceBuildType,getLang().startsWith('zh')) : null))
             : metaText('.tar.gz / .tgz')),
         h('label',{for:'fleet-package-version',style:{fontSize:'13px'}},text('固件版本','Firmware version')),
         field(h('input',{id:'fleet-package-version',value:d.version,placeholder:'1.3.2',
@@ -1290,7 +1292,7 @@ export function viewFleet(state, api) {
       [
         h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
           m.standalone ? (getLang().startsWith('zh') ? '独立测试升级 · ' : 'Standalone test · ')+m.version :
-          label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。'),
+          label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。', buildBadge(h,m.deviceBuildType,zh)),
         h('div',{class:'fw-muted'},zh?'仅采集升级与崩溃日志，收到回执或 30 分钟后停止。':'Upgrade and crash logs only. Stops on receipt or after 30 min.'),
         noDevices
           ? h('div', { style: { color: '#f59e0b', lineHeight: 1.6 } },

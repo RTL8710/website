@@ -1,8 +1,10 @@
 // Presentation only. Approvals, uploads, test dispatch and receipt checks stay in admin-fleet.
+import { buildBadge } from './fleet-package.js?v=20261222e';
 import { h } from '../lib/ui.js';
 import { getLang } from './i18n.js';
 
 const tr = (zh,en) => getLang().startsWith('zh') ? zh : en;
+const build = pkg => buildBadge(h,pkg?.deviceBuildType,getLang().startsWith('zh'));
 const icon = name => h('i',{class:'fa-solid fa-'+name,'aria-hidden':'true'});
 const muted = text => h('span',{class:'fw-muted'},text);
 const controls = (...kids) => h('div',{class:'fw-controls'},...kids);
@@ -129,7 +131,7 @@ export function workspace(ctx) {
   function taskRow({key,r,group:g,test,pkg}) {
     if (pkg) return h('div',{class:'fw-item'},h('div',{class:'fw-row'},
       badge(types.ready[0],'ready'),
-      h('div',{class:'fw-subject'},h('strong',{},tr('独立候选包','Standalone candidate')+' · '+pkg.packageVersion),
+      h('div',{class:'fw-subject'},h('strong',{},tr('独立候选包','Standalone candidate')+' · '+pkg.packageVersion,build(pkg)),
         muted(tr('仅供白名单测试机使用','Test devices only'))),
       muted(fmtTime(pkg.builtAt)),actions(standaloneActions(pkg))));
     const code = g?.code || primaryFinding(r,false)?.code;
@@ -223,14 +225,14 @@ export function workspace(ctx) {
         muted(tr('仅用于测试设备，正式发布请前往 OTA。','For test devices only. Use OTA for releases.')),
         pages([...missing.map(x=>({reportId:x.r.reportId})),...packages],ui.packages,api.render,c=>{
           if (independent.includes(c)) return h('div',{class:'fw-item'},
-            h('div',{class:'fw-between'},controls(h('strong',{},c.packageVersion),badge(tr('独立上传','Standalone'),'review'),
+            h('div',{class:'fw-between'},controls(h('strong',{},c.packageVersion),build(c),badge(tr('独立上传','Standalone'),'review'),
               muted(fmtTime(c.builtAt))),standaloneActions(c)),raw(c));
           const r = byReport.get(c.reportId);
           const current = !c.packageVersion || latest.get(c.reportId)===c;
           const code = primaryFinding(r,false)?.code;
           return h('div',{class:'fw-item'},h('div',{class:'fw-between'},
             controls(h('strong',{},c.packageVersion||tr('待上传','Upload needed')),
-              muted(code || title(code)),muted(fmtTime(c.builtAt)),
+              c.packageVersion ? build(c) : null,muted(code || title(code)),muted(fmtTime(c.builtAt)),
               current && stageMap.get(c.reportId)?.key==='archived'
                 ? badge(tr(stageMap.get(c.reportId).label,stageMap.get(c.reportId).label==='手动移出'?'Removed':'Newer release confirmed'),'observe') : null),
             actions(r?view(r):null,current?packageActions(r):null)),

@@ -346,6 +346,25 @@ test('standalone uploads require no report, coexist with report packages and wai
   assert.equal(writes.length,1);
 });
 
+test('standalone uploads retain different builds and replace only the matching build',async()=>{
+  const {state,click,select}=await workspaceFixture();
+  const save=globalThis.writeIndex;
+  globalThis.writeIndex=async o=>o.body instanceof File?{}:save(o);
+  click('升级管理');
+  for (const deviceBuildType of ['Release','Test','Debug','Test']) {
+    click('独立上传升级包');
+    const header=Buffer.alloc(512);
+    header.write('MANIFEST.json');
+    const payload=Buffer.from(JSON.stringify({version:'1.3.8',type:'system',reboot:true,deviceBuildType}));
+    header.write(payload.length.toString(8).padStart(11,'0'),124);
+    await select(new File([gzipSync(Buffer.concat([header,payload,Buffer.alloc(2048)]))],'robot_system_v1.3.8.tar.gz'));
+    assert.equal(state.fleetUploadDraft.deviceBuildType,deviceBuildType);
+    assert.ok(render(state).includes(deviceBuildType));
+    await click('上传');
+  }
+  assert.deepEqual(state.fleet.standaloneCandidates.map(p=>p.deviceBuildType),['Release','Debug','Test']);
+});
+
 test('ready counts actionable reports and standalone packages, never historical versions or active tests',async()=>{
   const {state,element,click}=await workspaceFixture();
   state.fleet.reports.slice(0,2).forEach((r,i)=>{

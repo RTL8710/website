@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { filenameVersion, packageManifest } from '../console/admin/fleet-package.js';
+import { filenameVersion, packageManifest, inspectOta, uploadKey, storedBuildType } from '../console/admin/fleet-package.js';
 
 function entry(name, body) {
   const header = Buffer.alloc(512);
@@ -10,6 +10,31 @@ function entry(name, body) {
   header[156] = 48;
   return Buffer.concat([header,body,Buffer.alloc((512-body.length%512)%512)]);
 }
+test('identify builds from the manifest only, keep numeric versions and isolate identical filenames',async()=>{
+  const fileFor = m=>new File([gzipSync(Buffer.concat([
+    entry('./MANIFEST.json',Buffer.from(JSON.stringify(m))),Buffer.alloc(1024),
+  ]))],'robot_system_v1.0.0.tar.gz');
+  const keys = new Set();
+  const meta = {type:'system',version:'1.3.8',reboot:true};
+  for (const kind of ['Debug','Test','Release',undefined,'other']) {
+    const file = fileFor({...meta,deviceBuildType:kind});
+    const info = await inspectOta(file,'model',true);
+    const expected = !kind || kind==='other' ? '' : kind;
+    assert.equal(info.version,'1.3.8');
+    assert.equal(info.partition,'system');
+    assert.equal(info.deviceBuildType,expected);
+    const key = uploadKey({...info,file,upgradeType:'AHS',deviceType:'smartRobot'});
+    assert.equal(storedBuildType(key),expected);
+    if (!expected) assert.equal(key,'public/AHS/smartRobot/'+file.name);
+    keys.add(key);
+  }
+  assert.equal(keys.size,4);
+  assert.equal((await inspectOta(fileFor({...meta,type:'all',deviceBuildType:'Test'}),'system',true)).deviceBuildType,'Test');
+  assert.deepEqual(await inspectOta(fileFor({...meta,type:'model',deviceBuildType:'Release'}),'model',true),{});
+  assert.match((await inspectOta(fileFor({type:'test_report'}),'system',true)).inspectionError,/测试报告/);
+  assert.match((await inspectOta(new File(['broken'],'bad.tgz'),'system',true)).inspectionError,/无法读取/);
+});
+
 test('read the root manifest past padded files and ignore nested metadata', async()=>{
   const data = {type:'system',version:'1.3.2',reboot:true};
   const archive = gzipSync(Buffer.concat([
