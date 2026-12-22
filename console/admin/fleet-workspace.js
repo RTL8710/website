@@ -1,5 +1,5 @@
 // Presentation only. Approvals, uploads, test dispatch and receipt checks stay in admin-fleet.
-import { buildBadge } from './fleet-package.js?v=20261222e';
+import { buildBadge } from './fleet-package.js?v=20261222f';
 import { h } from '../lib/ui.js';
 import { getLang } from './i18n.js';
 
@@ -153,7 +153,8 @@ export function workspace(ctx) {
         h('div',{class:'fw-subject'},
           h('strong',{},r ? title(code) : 'OTA '+(test.packageVersion||'')),
           code ? h('code',{},code,g ? ' · '+g.sev : '') : null,
-          hint ? muted(hint) : null),
+          hint ? muted(hint) : null,
+          key==='ready' && latest.get(r?.reportId)?.deviceBuildType ? build(latest.get(r.reportId)) : null),
         h('div',{class:'fw-meta'},who,
           g ? muted(g.reports.length+tr(' 份报告',' reports')+' · '+g.hits+tr(' 次',' hits')) : null,
           muted(fmtTime(test?.createdAt && ['issue','testing'].includes(key)?test.createdAt:r?.updatedAt))),
@@ -196,12 +197,12 @@ export function workspace(ctx) {
     const status = pending ? tr('验证中','Verifying') : v?.outcome==='confirmed'?tr('已转正','Confirmed')
       : tone==='issue'?tr('需核查','Check result'):v?.decision||c.state||'—';
     const entry = h('div',{class:'fw-item'},
-      h('div',{class:'fw-between'},controls(badge(status,tone),h('strong',{},devName(c.deviceId)+' · '+(c.packageVersion||'—'))),
+      h('div',{class:'fw-between'},controls(badge(status,tone),h('strong',{},devName(c.deviceId)+' · '+(c.packageVersion||'—')),c.targetBuildType ? buildBadge(h,c.targetBuildType,getLang().startsWith('zh')) : null),
         muted(fmtTime(c.createdAt))),
-      c.verificationVersion===1 ? ctx.transfer(c,v) : h('div',{class:'fw-track'},muted(tr('任务已登记','Registered')),
+      [1,2].includes(c.verificationVersion) ? ctx.transfer(c,v) : h('div',{class:'fw-track'},muted(tr('任务已登记','Registered')),
         v?.receipt ? muted(tr('已收到回执','Receipt received')) : null,
         muted(v?.summary || (pending && c.verifyUntil ? tr('等待回执，验证截至 ','Waiting for receipt until ')+fmtTime(c.verifyUntil):status))),
-      c.verificationVersion!==1 && v?.firmwareVersion ? muted(tr('实际版本 ','Installed ')+v.firmwareVersion+' · '+tr('启动次数 ','Boots ')+v.bootAttempts) : null,
+      ![1,2].includes(c.verificationVersion) && v?.firmwareVersion ? muted(tr('实际版本 ','Installed ')+v.firmwareVersion+' · '+tr('启动次数 ','Boots ')+v.bootAttempts) : null,
       v?.crashDetected ? badge(tr('检出崩溃信号','Crash detected'),'issue') : null,
       raw({campaign:c,verdict:v}));
     if (ui.target && c.campaignId===ui.target) {

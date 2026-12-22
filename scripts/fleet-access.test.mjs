@@ -389,12 +389,12 @@ test('standalone test uses the exact selected package, registers before arming a
   state.fleet.allowlists.device=[{id:'robot',role:'test'}];
   state.fleet.reports=[];
   const objectKey='public/diagnostics/fleet-candidates/1.4.0/pkg.tar.gz';
-  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.4.0',objectKey}];
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.4.0',deviceBuildType:'Test',objectKey}];
   const calls=[];
   globalThis.document={hidden:true};
   globalThis.testCommand=async (id,method,params)=>{
     calls.push({id,method,params,registered:writes.length});
-    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off'}}};
+    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off',deviceVersion:'1.3.3'}}};
     if (method==='setLogShipCommand') return {status:1124,params:{logShipService:{
       accepted:true,sessionId:params.logShipService.sessionId,mode:'ota_diag',remainingSec:1800}}};
     return {status:1055};
@@ -656,7 +656,7 @@ test('offline preflight stays visible in dialog and does not register or dispatc
   const {state,click,writes}=await workspaceFixture();
   state.tab='fleet';
   state.fleet.allowlists.device=[{id:'robot',role:'test'}];
-  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',deviceBuildType:'Release',
     objectKey:'public/diagnostics/fleet-candidates/1.3.4/pkg.tar.gz'}];
   const calls=[];
   globalThis.testCommand=async (_,method)=>{calls.push(method);throw Error('IoT 应答超时: getLogShipCommand');};
@@ -691,17 +691,56 @@ test('a progress dialog never blocks receipt verification, view after reload doe
   globalThis.listTest=async()=>({items:[]});
 });
 
+test('same version prompts before registration, cancellation does nothing, confirmation rechecks live identity',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  state.tab='fleet';
+  state.fleet.reports=[];
+  state.fleet.allowlists.device=[{id:'robot',role:'test'}];
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.8',
+    deviceBuildType:'Test',objectKey:'public/diagnostics/fleet-candidates/1.3.8/pkg.tar.gz'}];
+  const calls=[];
+  globalThis.testCommand=async (_,method,p)=>{
+    calls.push(method);
+    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{
+      otaVerificationVersion:1,mode:'off',deviceVersion:'1.3.8',deviceBuildType:'Release'}}};
+    if (method==='setLogShipCommand') return {status:1124,params:{logShipService:{
+      ...p.logShipService,accepted:true,remainingSec:1800}}};
+    assert.equal(p.remoteOtaService.upgradeDeviceVersion,'1.3.8');
+    return {status:1055};
+  };
+  try {
+    click('升级管理');
+    for(const cancel of [true,false]){
+      click('下发到测试机');await click('下发测试升级');
+      assert.match(render(state),/确认切换构建类型/);
+      assert.equal(writes.length,0);
+      if(cancel) click('取消');
+    }
+    await click('确认切换');
+    const [campaign]=writes[0].campaigns;
+    assert.equal(campaign.verificationVersion,2);
+    assert.equal(campaign.targetBuildType,'Test');
+    assert.equal(campaign.fromBuildType,'Release');
+    assert.equal(campaign.buildSwitch,true);
+    assert.deepEqual(calls,['getLogShipCommand','getLogShipCommand','getLogShipCommand','setLogShipCommand','setRemoteOtaServiceCommand']);
+  } finally {
+    await state.fleetRequest.otaDone;
+    clearTimeout(state.fleetRequest.otaTimer);
+    delete globalThis.testCommand;
+  }
+});
+
 test('lost OTA response is ambiguous, the UI keeps tracking and never repeats the command',async()=>{
   const {state,click,writes}=await workspaceFixture();
   state.tab='fleet';
   state.fleet.allowlists.device=[{id:'robot',role:'test'}];
-  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',
+  state.fleet.standaloneCandidates=[{standalone:true,channel:'candidate',latestPackage:false,packageVersion:'1.3.4',deviceBuildType:'Release',
     objectKey:'public/diagnostics/fleet-candidates/1.3.4/pkg.tar.gz'}];
   const calls=[];
   globalThis.listTest=async()=>({items:[]});
   globalThis.testCommand=async (_,method,p)=>{
     calls.push(method);
-    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off'}}};
+    if (method==='getLogShipCommand') return {status:1123,params:{logShipService:{otaVerificationVersion:1,mode:'off',deviceVersion:'1.3.3'}}};
     if (method==='setLogShipCommand') return {status:1124,params:{logShipService:{
       ...p.logShipService,accepted:true,remainingSec:1800}}};
     throw Error('timeout');

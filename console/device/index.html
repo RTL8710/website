@@ -298,7 +298,8 @@ window.__fetchLatestDeviceUpgrade = async function (deviceType) {
     var tb = Date.parse(b.upgradeOtaTime || b.createdAt || 0) || 0;
     return tb - ta;
   });
-  return items[0] || null;
+  const { officialPackage } = await import('../admin/fleet-package.js?v=20261222f');
+  return items.find(pkg=>officialPackage(pkg)) || null;
 };
 
 window.cloudRecordStreamName = function (deviceId, channel) {
@@ -17301,6 +17302,11 @@ document.addEventListener('DOMContentLoaded', function() {
                     this.isUpgrading = false;
                 }
                 var part = (this.selectedPartition || pkg.upgradeDevicePartion || 'system').trim() || 'system';
+                const policy = await import('../admin/fleet-package.js?v=20261222f');
+                if (!policy.officialPackage(pkg,part) || pkg.upgradeDeviceType!==this.resolveOtaDeviceType()) {
+                    this.showAlert('warning','OTA','正式固件仅限 Release，请核对升级分区');
+                    return;
+                }
                 this.selectedPartition = part;
                 var raw = String(pkg.upgradeFileUrl || '').trim();
 
@@ -17336,6 +17342,18 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (!signed || (typeof signed !== 'string') || (!signed.startsWith('http://') && !signed.startsWith('https://'))) {
                     console.error('[OTA] presign returned empty', signed);
                     this.showAlert('danger', 'OTA', 'Failed to create pre-signed download URL', 8000);
+                    return;
+                }
+                try {
+                    if (part==='system' || part==='all') {
+                        const info = await fetch('/getDeviceCommand',{method:'POST',headers:{'Content-Type':'application/json'},
+                            body:JSON.stringify({method:'getDeviceGeneralInformationCommand',params:{}})});
+                        const live = await info.json();
+                        await policy.verifyRelease(pkg,signed,live?.params?.deviceGeneralInformation?.deviceVersion);
+                        if (this.cloudOtaPackage!==pkg) throw Error('升级包已变化，请重新确认');
+                    }
+                } catch (error) {
+                    this.showAlert('danger','OTA',error.message || '无法核验升级包');
                     return;
                 }
                 var looksSigned = signed.indexOf('X-Amz-') >= 0 || signed.indexOf('Signature=') >= 0;

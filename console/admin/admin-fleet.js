@@ -1,4 +1,4 @@
-import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222c';
+import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222f';
 import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
 import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
 import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
@@ -7,14 +7,14 @@ import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 import { policyPanel } from './fleet-policy.js?v=20261221m';
 import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221n';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261222e';
+import { workspace } from './fleet-workspace.js?v=20261222f';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
 import { resolvedCreds, currentIdToken } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
-import { filenameVersion, packageManifest, packageBuildType, buildBadge } from './fleet-package.js?v=20261222e';
-import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261222b';
+import { filenameVersion, packageManifest, packageBuildType, buildBadge } from './fleet-package.js?v=20261222f';
+import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261222f';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js?v=20261221q';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
@@ -670,7 +670,7 @@ function superseded(fleet,report,pkg) {
     if (!id) return false;
     const last=fleet.campaigns.filter(c=>c.uuid===id)
       .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt))[0];
-    if (last?.verificationVersion!==1 || last.state!=='SUMMARY') return false;
+    if (![1,2].includes(last?.verificationVersion) || last.state!=='SUMMARY') return false;
     const verdict=fleet.verdicts.find(v=>v.campaignId===last.campaignId);
     return verdict?.source==='ota-verification/v1' && verdict.outcome==='confirmed' &&
       verdict.resultAt*1000>after && verdict.firmwareVersion===last.packageVersion &&
@@ -898,7 +898,7 @@ export function viewFleet(state, api) {
   };
 
   // 已登记并尝试下发后，安装结果以回执为准。
-  const dispatchCandidate = async (track,{ version, deviceId, reportId, standalone, objectKey }) => {
+  const dispatchCandidate = async (track,{ version, deviceId, reportId, standalone, objectKey, approval }) => {
     const request = state.fleetRequest;
     const live = () => currentRequest(state,request) && state.fleet === fleet &&
       state.tab === 'fleet' && !request.stale && fleet.mode !== 'paused' &&
@@ -930,11 +930,13 @@ export function viewFleet(state, api) {
     if (!new URL(signed).searchParams.has('X-Amz-Signature')) throw Error('无法生成候选包下载链接');
     if (!live() || campaigns.some(c => c.uuid === uuid && pending(c))) throw Error('请刷新并核对测试任务');
     const accepted = await dispatchTest({
-      candidate:cand, deviceId, uuid, actor, signed, live, send:iotSend,
+      candidate:cand, deviceId, uuid, actor, signed, live, approval, send:iotSend,
       step:(phase,c)=>{
         advance(track,phase);
         if (phase==='arm') {
           track.id=c.campaignId;
+          track.from=c.fromVersion;
+          track.fromBuildType=c.fromBuildType;
           transfers(state).set(track.id,track);
         }
         if (phase==='send') track.sent=true;
@@ -944,7 +946,8 @@ export function viewFleet(state, api) {
         if (!live()) throw Error('页面已切换');
         if (request.saving || campaigns !== fleet.campaigns) throw Error('任务正在更新，请刷新重试');
         const next={...fleet,campaigns:[...campaigns,c],audit:[...fleet.audit]};
-        audit(next,actor,'dispatch',c.campaignId,version);
+        audit(next,actor,c.buildSwitch?'switch-build':'dispatch',c.campaignId,
+          [version,c.fromBuildType || '?','→',c.targetBuildType].join(' '));
         await saveFleetState(state,next,AbortSignal.timeout(20000));
         Object.assign(fleet,{campaigns:next.campaigns,audit:next.audit});
       },
@@ -1118,15 +1121,20 @@ export function viewFleet(state, api) {
   const confirmDispatch = async () => {
     const d = state.fleetDispatchDraft;
     const m = state.fleetModal;
-    if (!d || !m || d.busy) return;
+    if (!d || !m || d.busy || m.type!=='dispatch') return;
     d.busy = true;
-    const track={deviceId:d.deviceId,version:m.version,start:Date.now(),busy:true};
+    const track={deviceId:d.deviceId,version:m.version,targetBuildType:m.deviceBuildType,start:Date.now(),busy:true};
     advance(track,'prepare');
     state.fleetModal={type:'progress',track};
     api.render();
     try {
       await dispatchCandidate(track,{...m,deviceId:d.deviceId});
     } catch (e) {
+      if (e?.switchRequest && state.fleetModal?.track===track && state.fleet===fleet && currentRequest(state,request)) {
+        state.fleetModal={...m,approval:e.switchRequest};
+        d.busy=false;
+        return;
+      }
       const msg=String(e?.message || '');
       const reason=track.phase==='register' ? '任务登记未确认，请刷新后核查云端记录。'
         : track.phase==='check' && /超时|timeout/i.test(msg) ? '设备连接或应答超时，请检查管理台网络和设备 MQTT 在线状态。'
@@ -1177,7 +1185,8 @@ export function viewFleet(state, api) {
     };
     return modalShell(v?(zh?'升级结果':'Upgrade result'):(zh?'测试升级':'Test upgrade'),[
       h('div',{class:'fw-between ft-device'},h('strong',{},devName(track.deviceId)),
-        h('span',{},(track.from?track.from+' → ':'')+track.version)),
+        h('span',{},[track.from || c?.fromVersion,track.fromBuildType || c?.fromBuildType].filter(Boolean).join(' ') +
+          ((track.from || c?.fromVersion)?' → ':'') + track.version + ' ' + (track.targetBuildType || c?.targetBuildType || ''))),
       transferView({track:track.restored?null:track,c,v,zh,warning:request.warning,request,
         detail:testDetail(c,v),detailState:state.fleetModal.detailState}),
     ],[
@@ -1287,6 +1296,18 @@ export function viewFleet(state, api) {
     const d = state.fleetDispatchDraft || { deviceId: '', busy: false };
     const m = state.fleetModal;
     const noDevices = !testDevices.length;
+    const unknownBuild = !['Debug','Test','Release'].includes(m.deviceBuildType);
+    if (m.approval) {
+      const a=m.approval;
+      return modalShell(zh?'确认切换构建类型':'Confirm build switch',[
+        h('div',{class:'fw-between'},h('strong',{},devLabel.get(a.deviceId)||a.deviceId),h('strong',{},a.fromVersion)),
+        h('div',{class:'fw-controls',style:{margin:'16px 0'}},buildBadge(h,a.fromBuildType,zh),' → ',buildBadge(h,a.targetBuildType,zh)),
+        h('div',{class:'fw-muted'},zh?'版本号不变，设备将重启。请在 60 秒内确认。':'Same version. The device will restart. Confirm within 60 seconds.'),
+      ],[
+        btn(label('cancel','取消'),closeModal,{disabled:d.busy}),
+        btn(zh?'确认切换':'Switch build',confirmDispatch,{class:'gbtn btn-sm primary',disabled:d.busy || !deviceIsTest(fleet,a.deviceId)}),
+      ],closeModal,d.busy);
+    }
     return modalShell(
       label('fleetDispatchTest', '下发到测试机'),
       [
@@ -1294,6 +1315,7 @@ export function viewFleet(state, api) {
           m.standalone ? (getLang().startsWith('zh') ? '独立测试升级 · ' : 'Standalone test · ')+m.version :
           label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。', buildBadge(h,m.deviceBuildType,zh)),
         h('div',{class:'fw-muted'},zh?'仅采集升级与崩溃日志，收到回执或 30 分钟后停止。':'Upgrade and crash logs only. Stops on receipt or after 30 min.'),
+        unknownBuild ? h('div',{role:'alert',style:{color:'#fbbf24'}},zh?'构建类型未知，请重新打包并上传。':'Rebuild the firmware with a build type before dispatch.') : null,
         noDevices
           ? h('div', { style: { color: '#f59e0b', lineHeight: 1.6 } },
             label('fleetNoTestDevice', '请先在「系统设置」里加入测试设备。'))
@@ -1305,7 +1327,7 @@ export function viewFleet(state, api) {
       [
         btn(label('cancel', '取消'), closeModal,{disabled:d.busy}),
         btn(d.busy ? label('fleetSending', '下发中…') : label('fleetDispatch', '下发测试升级'), confirmDispatch,
-          { class: 'gbtn btn-sm primary', disabled: !!d.busy || noDevices }),
+          { class: 'gbtn btn-sm primary', disabled: !!d.busy || noDevices || unknownBuild }),
       ],
       closeModal, d.busy,
     );

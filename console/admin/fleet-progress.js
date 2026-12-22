@@ -106,7 +106,7 @@ export function transferView({track,c,v,zh,compact=false,warning,request,detail,
     const tone=ok?'ready':final || failed || track?.failure?'issue':issue?'waiting':'testing';
     const icon=ok?'check':issue?'exclamation':phase==='download'&&!boundary?'arrow-down':'clock';
     const meta=[
-      final && v.firmwareVersion ? tr('实际版本 ','Installed ')+v.firmwareVersion:null,
+      final && v.firmwareVersion ? tr('实际版本 ','Installed ')+v.firmwareVersion+(v.deviceBuildType?' · '+v.deviceBuildType:''):null,
       final && Number.isInteger(v.bootAttempts)?tr('启动 ','Boots ')+v.bootAttempts+tr(' 次',''):null,
       (final || compact) && Number.isFinite(start) && (!final || end>=start) ?
         tr('耗时 ','Elapsed ')+elapsed((end||failed&&track.updated||now)-start):null,

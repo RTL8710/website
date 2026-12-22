@@ -64,7 +64,7 @@ test('only a successful empty lookup counts as missing evidence',async()=>{
 function fixture(options={}) {
   const calls=[];
   let campaign;
-  const args={candidate:{reportId:'r',packageVersion:c.packageVersion,objectKey:'candidate'},uuid:c.uuid,
+  const args={candidate:{reportId:'r',packageVersion:c.packageVersion,deviceBuildType:'Test',objectKey:'candidate'},uuid:c.uuid,
     deviceId:c.deviceId,actor:'ops',signed:'test-only', live:()=>true,
     register:async entry=>{
       calls.push('register');
@@ -78,8 +78,10 @@ function fixture(options={}) {
       assert.equal(id,c.uuid);
       if (method==='getLogShipCommand') {
         calls.push('get');
-        return {status:1123,params:{logShipService:{mode:'off',otaVerificationVersion:options.old?0:1}}};
+        return {status:1123,params:{logShipService:{mode:'off',deviceVersion:options.version || '1.2.14',deviceBuildType:options.build,otaVerificationVersion:options.old?0:1}}};
       }
+      if (method==='getDeviceGeneralInformationCommand') return {params:{deviceGeneralInformation:{
+        deviceVersion:options.version,deviceBuildType:options.build}}};
       if (method==='setLogShipCommand') {
         const grant=p.logShipService;
         assert.equal(grant.sessionId,campaign.campaignId);
@@ -131,4 +133,40 @@ test('diagnostic detail belongs only to the same verified result, no raw events 
   for (const patch of [{receipt:'other'},{outcome:'rolled_back'},{resultAt:99},{firmwareVersion:'other'}])
     await assert.rejects(readTestDetail(c,{...v,...patch},get));
   await assert.rejects(readTestDetail(c,v,async()=>gzipSync(JSON.stringify({...batch,campaignId:'other'}))));
+});
+
+test('all three test builds support cross-version upgrades and six confirmed same-version switches',async()=>{
+  for (const target of ['Debug','Test','Release']) {
+    const fresh=fixture();
+    fresh.args.candidate.deviceBuildType=target;
+    assert.equal(await dispatchTest(fresh.args),true);
+    for (const build of ['Debug','Test','Release',undefined]) {
+      const {args,calls}=fixture({version:c.packageVersion,build});
+      args.candidate.deviceBuildType=target;
+      if (!build || target===build) {
+        await assert.rejects(dispatchTest(args),/相同版本|未返回构建类型/);
+        assert.deepEqual(calls,['get']);
+        continue;
+      }
+      let approval;
+      await assert.rejects(dispatchTest(args),err=>!!(approval=err.switchRequest));
+      assert.deepEqual(calls,['get']);
+      for(const patch of [{uuid:'other'},{objectKey:'other'},{fromBuildType:target},{targetBuildType:build},{expiresAt:0}])
+        await assert.rejects(dispatchTest({...args,approval:{...approval,...patch}}),/重新下发/);
+      assert.ok(calls.every(call=>call==='get'));
+      assert.equal(await dispatchTest({...args,approval}),true);
+      assert.deepEqual(calls.slice(-4),['get','register','start','send']);
+    }
+  }
+});
+
+test('a v2 receipt must match the installed build even when the version number matches',async()=>{
+  for(const deviceBuildType of ['Debug','Test','Release',undefined]){
+    const campaign={...c,verificationVersion:2,targetBuildType:'Test'};
+    const result=await checkReceipt(campaign,list,async()=>gzipSync(JSON.stringify({...batch,deviceBuildType})),start+200000);
+    const ok=deviceBuildType==='Test';
+    assert.equal(result.outcome,ok?'confirmed':'build_mismatch');
+    assert.ok(recordVerdict({verdicts:[]},campaign,result));
+    assert.equal(campaign.state,ok?'SUMMARY':'ROLLBACK_OR_HOLD');
+  }
 });

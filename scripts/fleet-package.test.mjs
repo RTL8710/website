@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { filenameVersion, packageManifest, inspectOta, uploadKey, storedBuildType } from '../console/admin/fleet-package.js';
+import { filenameVersion, packageManifest, inspectOta, uploadKey, storedBuildType, releaseUploadAllowed, officialPackage, verifyRelease } from '../console/admin/fleet-package.js';
 
 function entry(name, body) {
   const header = Buffer.alloc(512);
@@ -30,7 +30,7 @@ test('identify builds from the manifest only, keep numeric versions and isolate 
   }
   assert.equal(keys.size,4);
   assert.equal((await inspectOta(fileFor({...meta,type:'all',deviceBuildType:'Test'}),'system',true)).deviceBuildType,'Test');
-  assert.deepEqual(await inspectOta(fileFor({...meta,type:'model',deviceBuildType:'Release'}),'model',true),{});
+  assert.deepEqual(await inspectOta(fileFor({...meta,type:'model',deviceBuildType:'Release'}),'model',true),{resourceType:'model',partition:'model'});
   assert.match((await inspectOta(fileFor({type:'test_report'}),'system',true)).inspectionError,/测试报告/);
   assert.match((await inspectOta(new File(['broken'],'bad.tgz'),'system',true)).inspectionError,/无法读取/);
 });
@@ -74,4 +74,31 @@ test('storage upload forwards browser progress and aborts the active PUT on canc
   controller.abort();
   await assert.rejects(sending,{name:'AbortError'});
   assert.equal(xhr.aborted,true);
+});
+
+test('official release gates check type, partition, stored object and the live version', async t=>{
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  const data={type:'system',version:'1.3.8',reboot:true};
+  const fileFor=m=>new File([gzipSync(Buffer.concat([entry('./MANIFEST.json',Buffer.from(JSON.stringify(m))),
+      Buffer.alloc(1024)]))],'robot_system_v1.3.8.tar.gz');
+  const pkg={upgradeDevicePartion:'system',upgradeDeviceType:'smartRobot',upgradeDeviceVersion:'1.3.8',
+    upgradeFileUrl:'public/AHS/smartRobot/build-Release/robot_system_v1.3.8.tar.gz'};
+  for (const deviceBuildType of ['Release','Test','Debug',undefined,'release']) {
+    const file=fileFor({...data,deviceBuildType});
+    const u={file,...await inspectOta(file,'model',true)};
+    const allowed=deviceBuildType==='Release';
+    assert.equal(releaseUploadAllowed(u),allowed);
+    assert.equal(releaseUploadAllowed({...u,partition:'website'}),false);
+    assert.equal(officialPackage({...pkg,upgradeFileUrl:pkg.upgradeFileUrl.replace('Release',String(deviceBuildType))}),allowed);
+    globalThis.fetch=async()=>new Response(file);
+    if (allowed) await verifyRelease(pkg,'url','1.3.7');
+    else await assert.rejects(verifyRelease(pkg,'url','1.3.7'),/清单/);
+  }
+  assert.equal(officialPackage(pkg,'config'),false);
+  assert.equal(officialPackage({...pkg,upgradeFileUrl:'public/diagnostics/fleet-candidates/build-Release/file.tgz'}),false);
+  await assert.rejects(verifyRelease(pkg,'url','1.3.8'),/同版本/);
+  await assert.rejects(verifyRelease(pkg,'url',''),/设备版本/);
+  const file=fileFor({type:'model',version:'1.3.8'});
+  assert.equal(releaseUploadAllowed({file,...await inspectOta(file,'system',true)}),true);
 });

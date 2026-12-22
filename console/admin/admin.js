@@ -29,8 +29,8 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, getLang, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222e';
-import { inspectOta, buildBadge, uploadKey, storedBuildType } from './fleet-package.js?v=20261222e';
+import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222f';
+import { inspectOta, buildBadge, uploadKey, storedBuildType, releaseUploadAllowed, officialPackage, verifyRelease } from './fleet-package.js?v=20261222f';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -575,11 +575,12 @@ function latestPackageForType(deviceType, preferPart) {
   const t = deviceType || 'smartRobot';
   const part = preferPart == null ? 'system' : preferPart;
   // packages 已按 upgradeOtaTime 新→旧排序
-  const list = (state.packages || []).filter((p) => (p.upgradeDeviceType || 'smartRobot') === t);
+  const list = (state.packages || []).filter((p) => (p.upgradeDeviceType || 'smartRobot') === t && (isAppOtaType(t) || officialPackage(p)));
   if (!list.length) return null;
   if (part) {
     const hit = list.find((p) => (p.upgradeDevicePartion || 'system') === part);
     if (hit) return hit;
+    if (!isAppOtaType(t)) return list.find(p=>p.upgradeDevicePartion==='all') || null;
   }
   return list[0];
 }
@@ -592,8 +593,9 @@ function ensureDefaultUpgradeSelection() {
   const dtype = resolveDeviceType(dev);
   const latest = latestPackageForType(dtype);
   const cur = packages.find((p) => p.id === ug.packageId);
-  const typeOk = cur && (cur.upgradeDeviceType || 'smartRobot') === dtype;
+  const typeOk = officialPackage(cur) && (cur.upgradeDeviceType || 'smartRobot') === dtype;
   if (!cur || !typeOk) {
+    ug.packageId = ''; ug.partition = '';
     if (latest) {
       ug.packageId = latest.id;
       ug.partition = latest.upgradeDevicePartion || 'system';
@@ -1185,7 +1187,7 @@ function viewOverview() {
   const logsN = (state.diagLogs || []).length;
   const logsTrunc = state.diagLogsMeta && state.diagLogsMeta.truncated;
   const pkgs = state.packages || [];
-  const latest = pkgs.find((x) => !isAppOtaType(x.upgradeDeviceType)) || pkgs[0];
+  const latest = pkgs.find((x) => officialPackage(x)) || pkgs.find(x=>isAppOtaType(x.upgradeDeviceType));
   const appN = pkgs.filter((x) => isAppOtaType(x.upgradeDeviceType)).length;
   const rc = getRegion();
   const mod = (icon, extraCls, k, v, s, onClick) => h('button', {
@@ -1231,7 +1233,7 @@ function viewOverview() {
         },
           h('span', { class: 'logs-source-ico' }, fa('fa-rocket')),
           h('span', { class: 'k' }, t('overviewLatestPkg')),
-          h('span', { class: 'v num' }, pendingPkgs ? skel() : (latest ? ('v' + (latest.upgradeDeviceVersion || '?')) : '—')),
+          h('span', { class: 'v num' }, pendingPkgs ? skel() : (latest ? ('v' + otaVersionLabel(latest)) : '—')),
           h('span', { class: 's' }, pendingPkgs ? t('loading') : (latest
             ? ((latest.upgradeDeviceType || '') + (latest.upgradeOtaTime ? ' · ' + logsRelTime(latest.upgradeOtaTime) : ''))
             : t('overviewNoPkg'))),
@@ -1262,7 +1264,7 @@ function viewOverview() {
       latest
         ? h('div', { class: 'ota-latest' },
             h('div', { class: 'faint', style: { fontSize: '11px', fontWeight: '800', letterSpacing: '.08em', textTransform: 'uppercase' } }, t('overviewLatestPkg')),
-            h('div', { class: 'v' }, 'v' + (latest.upgradeDeviceVersion || '?')),
+            h('div', { class: 'v' }, 'v' + otaVersionLabel(latest)),
             h('div', { class: 's' },
               (latest.upgradeDeviceType || '') + ' · ' + (latest.upgradeDevicePartion || '') + ' · ' + (latest.upgradeDescribe || '')),
           )
@@ -2473,12 +2475,12 @@ function renderEdit() {
       ]
     : isPkg
     ? [
-        fieldInput(e, 'upgradeDeviceType', t('appType')),
-        fieldInput(e, 'upgradeDeviceVersion', t('version')),
-        fieldInput(e, 'upgradeDevicePartion', t('partition')),
+        fieldInput(e, 'upgradeDeviceType', t('appType'),{readonly:!isAppOtaType(e.values.upgradeDeviceType)}),
+        fieldInput(e, 'upgradeDeviceVersion', t('version'),{readonly:!isAppOtaType(e.values.upgradeDeviceType)}),
+        fieldInput(e, 'upgradeDevicePartion', t('partition'),{readonly:!isAppOtaType(e.values.upgradeDeviceType)}),
         fieldInput(e, 'upgradeMode', t('upgradeMode'), { ph: 'normal / force / night' }),
         fieldInput(e, 'upgradeDescribe', t('describe'), { textarea: true, span2: true }),
-        fieldInput(e, 'upgradeFileUrl', 'S3', { span2: true }),
+        fieldInput(e, 'upgradeFileUrl', 'S3', { span2: true,readonly:!isAppOtaType(e.values.upgradeDeviceType) }),
       ]
     : [
         fieldInput(e, 'name', '设备名称'),
@@ -2543,6 +2545,12 @@ function renderEdit() {
         const desc = (e.values.upgradeDescribe || '').trim();
         if (!ver) throw new Error('请填写版本');
         if (!desc) throw new Error('请填写说明');
+        const original = state.packages?.find(p=>p.id===e.id);
+        if (!original || (original.upgradeDeviceType!==e.values.upgradeDeviceType &&
+            !(isAppOtaType(original.upgradeDeviceType) && isAppOtaType(e.values.upgradeDeviceType)))) throw Error('请刷新升级包列表');
+        if (!isAppOtaType(original.upgradeDeviceType) && (!officialPackage(original) ||
+            ['upgradeFileUrl','upgradeDeviceVersion','upgradeDevicePartion'].some(k=>(original[k]||'')!==e.values[k])))
+          throw Error(releaseOnlyMessage());
         await updateDeviceUpgrade({
           id: e.id,
           upgradeDeviceType: (e.values.upgradeDeviceType || '').trim() || null,
@@ -2739,7 +2747,7 @@ const DEFAULT_APP_OTA_TYPE = 'smartCameraApp';
 const DEFAULT_APP_OTA_DESC = '细节优化，提升用户体验。';
 function isAppOtaType(type) { return APP_OTA_TYPES.indexOf(String(type || '')) >= 0; }
 function resetUploadFile(u) {
-  Object.assign(u,{file:null, deviceBuildType:'', inspecting:false, inspectionError:'', firmware:false,
+  Object.assign(u,{file:null, deviceBuildType:'', inspecting:false, inspectionError:'', firmware:false, manifestType:'', resourceType:'',
     verifiedVersion:false, msg:'', err:'', progress:0});
 }
 function otaVersionLabel(pkg) {
@@ -2921,7 +2929,8 @@ function askDeleteSelectedPackages(visibleList) {
 }
 function pkgRowActions(pkg, ug, isApp) {
   const btns = [];
-  if (!isApp) {
+  if (!isApp && !officialPackage(pkg)) btns.push(h('span',{class:'logs-chip mute'},getLang().startsWith('zh')?'禁止发布':'Blocked'));
+  if (!isApp && officialPackage(pkg)) {
     btns.push(h('button', { class: 'gbtn primary btn-sm', onclick: (e) => {
       e.stopPropagation();
       ug.packageId = pkg.id; ug.partition = pkg.upgradeDevicePartion || '';
@@ -2929,7 +2938,7 @@ function pkgRowActions(pkg, ug, isApp) {
       render();
     } }, t('otaUse')));
   }
-  btns.push(h('button', {
+  if (isApp || officialPackage(pkg)) btns.push(h('button', {
     class: 'gbtn icon btn-sm', title: t('edit'), 'aria-label': t('edit'),
     onclick: (e) => { e.stopPropagation(); openEditPackage(pkg); },
   }, fa('fa-pen')));
@@ -3026,7 +3035,7 @@ function otaPkgCard(pkg, ug, isApp, latestIds) {
   }));
   return h('article', {
     class: 'glass logs-card' + (isApp ? ' static' : ' is-device') + (selected ? ' on' : '') + (checked ? ' is-checked' : ''),
-    onclick: isApp ? undefined : () => {
+    onclick: isApp || !officialPackage(pkg) ? undefined : () => {
       ug.packageId = pkg.id;
       ug.partition = pkg.upgradeDevicePartion || '';
       render();
@@ -3037,7 +3046,7 @@ function otaPkgCard(pkg, ug, isApp, latestIds) {
     h('div', { class: 'logs-card-body' },
       h('div', { class: 'logs-card-code', style: { cursor: 'default' } },
         'v' + ver,
-        !isApp && ['system','all'].includes(pkg.upgradeDevicePartion)
+        !isApp && ['system','all'].includes(pkg.upgradeDevicePartion || 'system')
           ? buildBadge(h,storedBuildType(url),getLang().startsWith('zh')) : null,
         latest ? h('span', { class: 'log-now' }, t('otaLatestBadge')) : null,
       ),
@@ -3228,12 +3237,12 @@ function viewOta() {
   });
 
   const typeOptions = isApp ? APP_OTA_TYPES : DEVICE_OTA_TYPES;
-  const typeSel = h('select', {}, ...typeOptions.map((typ) => h('option', { value: typ, selected: u.deviceType === typ }, typ)));
+  const typeSel = h('select', {disabled:u.busy}, ...typeOptions.map((typ) => h('option', { value: typ, selected: u.deviceType === typ }, typ)));
   typeSel.addEventListener('change', () => { u.deviceType = typeSel.value; render(); });
 
   const partOptions = isApp ? ['android', 'ios', 'all'] : ['system', 'website', 'model', 'config', 'all'];
-  const partSel = h('select', {}, ...partOptions.map((part) => h('option', { value: part, selected: u.partition === part }, part)));
-  partSel.addEventListener('change', () => { u.partition = partSel.value; });
+  const partSel = h('select', {disabled:u.busy || u.inspecting || !!u.manifestType || !!u.resourceType}, ...partOptions.map((part) => h('option', { value: part, selected: u.partition === part }, part)));
+  partSel.addEventListener('change', () => { u.partition = partSel.value; render(); });
 
   const modeSel = h('select', {}, ...['normal', 'force', 'night'].map((m) => h('option', { value: m, selected: (u.mode || 'normal') === m }, m)));
   modeSel.addEventListener('change', () => { u.mode = modeSel.value; });
@@ -3265,10 +3274,12 @@ function viewOta() {
     ),
   );
 
+  const blockedUpload = !isApp && u.file && !u.inspecting && !u.inspectionError && !releaseUploadAllowed(u);
   const uploadPanel = h('div', { class: 'glass ota-panel is-upload' + (isApp ? ' is-app' : '') },
     h('h3', {}, h('span', { class: 'logs-source-ico' }, fa('fa-upload')), isApp ? t('btnUploadApp') : t('stepUpload')),
     fileInput,
     drop,
+    blockedUpload ? h('div',{class:'admin-msg err',role:'alert'},releaseOnlyMessage()) : null,
     h('div', { class: 'admin-form', style: { marginTop: '14px' } },
       h('div', { class: 'admin-field' }, h('label', {}, isApp ? t('appType') : t('deviceType')), typeSel),
       h('div', { class: 'admin-field' }, h('label', {}, t('partition')), partSel),
@@ -3278,7 +3289,7 @@ function viewOta() {
     ),
     h('div', { class: 'ota-panel-foot' },
       h('div', { class: 'row-actions' },
-        h('button', { class: 'gbtn primary', disabled: u.busy || u.inspecting || !!u.inspectionError, onclick: () => doUpload() },
+        h('button', { class: 'gbtn primary', disabled: u.busy || u.inspecting || !!u.inspectionError || !!blockedUpload, onclick: () => doUpload() },
           u.busy ? (t('uploading') + '…') : (isApp ? t('btnUploadApp') : t('btnUpload')))),
       u.busy ? otaXferView({
         progress: u.progress || 0,
@@ -3300,8 +3311,8 @@ function viewOta() {
     const onlineReady = devices.filter((d) => d.online && d.uuid);
     const latestIdsSel = new Set();
     DEVICE_OTA_TYPES.forEach((typ) => { const L = latestPackageForType(typ); if (L) latestIdsSel.add(L.id); });
-    const devicePkgs = packages.filter((p) => !isAppOtaType(p.upgradeDeviceType));
     const pickedDev = devices.find((d) => d.id === ug.deviceId);
+    const devicePkgs = packages.filter(p => officialPackage(p) && (!pickedDev || p.upgradeDeviceType === resolveDeviceType(pickedDev)));
     const pickedPkg = devicePkgs.find((p) => p.id === ug.packageId);
     const devSel = otaSelect(
       'device',
@@ -3345,25 +3356,24 @@ function viewOta() {
       },
       t('searchPkgs'),
     );
-    const partOver = h('select', {},
-      ...['', 'system', 'website', 'model', 'config', 'all'].map((part) => h('option', { value: part, selected: (ug.partition || '') === part }, part || t('followPkg'))));
-    partOver.addEventListener('change', () => { ug.partition = partOver.value; });
+    const partOver = h('input',{readonly:true,value:pickedPkg?.upgradeDevicePartion || (pickedPkg ? 'system' : '—')});
 
     secondPanel = h('div', { class: 'glass ota-panel' },
       h('h3', {}, h('span', { class: 'logs-source-ico is-device' }, fa('fa-rocket')), t('stepPush')),
       h('div', { class: 'admin-form' },
         h('div', { class: 'admin-field span2' }, h('label', {}, t('device')), devSel),
         h('div', { class: 'admin-field span2' }, h('label', {}, t('package')), pkgSel),
-        h('div', { class: 'admin-field' }, h('label', {}, t('partOverride')), partOver),
+        h('div', { class: 'admin-field' }, h('label', {}, t('partition')), partOver),
       ),
       h('div', { class: 'ota-panel-foot' },
         h('div', { class: 'row-actions' },
           h('button', {
-            class: 'gbtn primary', disabled: ug.busy,
+            class: 'gbtn primary', disabled: ug.busy || ug.tracking || !pickedPkg,
             onclick: () => {
               const dev = devices.find((d) => d.id === ug.deviceId);
               const pkg = packages.find((p) => p.id === ug.packageId);
               if (!dev || !pkg) { toast(t('pickDevicePkg'), 'err'); return; }
+              if (!officialPackage(pkg,ug.partition)) { toast(releaseOnlyMessage(),'err'); return; }
               state.confirm = {
                 title: t('confirmUpgrade'),
                 body: `设备：${dev.name}\n包：v${otaVersionLabel(pkg)} ${pkg.upgradeDevicePartion || ''}\n${pkg.upgradeDescribe || ''}`,
@@ -3481,11 +3491,16 @@ async function ensureAwsCredsForUpload() {
   return resolvedCreds();
 }
 
+function releaseOnlyMessage() {
+  return getLang().startsWith('zh') ? '正式固件仅限 Release。测试包请前往智能运维，未知类型请重新打包。'
+    : 'Release firmware only. Use Device operations for testing. Rebuild unmarked packages.';
+}
 async function doUpload() {
   const u = state.upload;
   if (u.busy || u.inspecting || u.inspectionError || (u.file && u.fileScope !== state.otaScope)) return;
   u.err = ''; u.msg = '';
   if (!u.file) { u.err = '请选择文件'; render(); return; }
+  if (state.otaScope !== 'app' && !releaseUploadAllowed(u)) { u.err=releaseOnlyMessage(); render(); return; }
   if (!u.version.trim()) { u.err = '请填写版本'; render(); return; }
   if (!u.describe.trim()) { u.err = '请填写说明'; render(); return; }
   if (state.otaScope === 'app' && !isAppOtaType(u.deviceType)) {
@@ -3500,12 +3515,18 @@ async function doUpload() {
     const creds = await ensureAwsCredsForUpload();
     if (!creds.accessKeyId) throw new Error('无临时凭证，请重新登录');
     const key = uploadKey(u);
+    const selectedFile = u.file;
+    const selectedScope = state.otaScope;
+    if (selectedScope==='device' && !officialPackage({upgradeDeviceType:u.deviceType,
+      upgradeFileUrl:key,upgradeDevicePartion:u.partition})) throw Error(releaseOnlyMessage());
     const isApk = /\.apk$/i.test(u.file.name || '');
     await putS3Object(creds, {
       bucket: S3_BUCKET, region: COGNITO.region, key, body: u.file,
       contentType: isApk ? 'application/vnd.android.package-archive' : 'application/octet-stream',
       onProgress: (p) => { u.progress = p; paintUploadProgress(p); },
     });
+    if (state.upload!==u || state.otaScope!==selectedScope || u.file!==selectedFile ||
+        (selectedScope!=='app' && (!releaseUploadAllowed(u) || key!==uploadKey(u)))) throw Error('上传信息有变，请重新选包');
     const created = await createDeviceUpgrade({
       upgradeMode: u.mode || 'normal',
       upgradeType: u.upgradeType || 'AHS',
@@ -3526,7 +3547,7 @@ async function doUpload() {
     resetUploadFile(u);
     u.msg = `${t('uploadRegOkTitle')} ${regId ? shortId(regId) : ''}`;
     state.packages = null;
-    state.upgrade.packageId = regId || state.upgrade.packageId;
+    if (regId && selectedScope==='device') Object.assign(state.upgrade,{packageId:regId,partition:part});
     await loadTab('ota');
     state.confirm = {
       kind: 'success',
@@ -3565,14 +3586,13 @@ async function doUpload() {
 
 async function doRemoteUpgrade() {
   const ug = state.upgrade;
+  if (ug.busy || ug.tracking) return;
   ug.err = ''; ug.msg = ''; ug.statusText = ''; ug.detail = ''; ug.progress = 0; ug.status = '';
   const dev = (state.devices || []).find((d) => d.id === ug.deviceId);
   if (!dev) { ug.err = '请选择设备'; toast(ug.err, 'err'); render(); return; }
-  ensureDefaultUpgradeSelection();
-  let pkg = (state.packages || []).find((p) => p.id === ug.packageId);
-  if (!pkg) {
-    pkg = latestPackageForType(resolveDeviceType(dev));
-    if (pkg) { ug.packageId = pkg.id; ug.partition = pkg.upgradeDevicePartion || 'system'; }
+  const pkg = (state.packages || []).find((p) => p.id === ug.packageId);
+  if (!officialPackage(pkg,ug.partition) || pkg.upgradeDeviceType !== resolveDeviceType(dev)) {
+    ug.err=releaseOnlyMessage(); toast(ug.err,'err'); render(); return;
   }
   if (!pkg || !pkg.upgradeFileUrl) { ug.err = '请选择升级包'; toast(ug.err, 'err'); render(); return; }
   const uuid = dev.uuid;
@@ -3593,7 +3613,13 @@ async function doRemoteUpgrade() {
     }
     const signed = presignS3Get(Object.assign({ region: COGNITO.region }, creds), httpsUrl, 7200);
     if (!signed || signed.indexOf('X-Amz-') < 0) throw new Error('预签名失败');
-    const part = (ug.partition || pkg.upgradeDevicePartion || 'system').trim() || 'system';
+    const part = pkg.upgradeDevicePartion || 'system';
+    if (['system','all'].includes(part)) {
+      const info = await iotSend(uuid,'getDeviceGeneralInformationCommand',{});
+      await verifyRelease(pkg,signed,info?.params?.deviceGeneralInformation?.deviceVersion);
+      if (state.upgrade!==ug || ug.deviceId!==dev.id || ug.packageId!==pkg.id || !state.packages?.includes(pkg))
+        throw Error('设备或升级包已变化，请重新确认');
+    }
     const resp = await iotSend(uuid, 'setRemoteOtaServiceCommand', {
       remoteOtaService: {
         upgradeMode: pkg.upgradeMode || 'normal',

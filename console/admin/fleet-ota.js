@@ -8,6 +8,7 @@ const labels = {
   rollback_failed:'回滚失败，请立即检查设备。',
   download_failed:'设备下载候选包失败。',
   apply_failed:'设备安装候选包失败。',
+  build_mismatch:'回执中的构建类型缺失或与目标不一致，请核查实际固件。',
   mismatch:'转正后版本与候选版本不一致，请核查构建产物。',
   crash:'验证期间检测到崩溃信号，请检查日志。',
   restarted:'转正前曾重复启动，请检查试运行日志。',
@@ -18,7 +19,7 @@ const labels = {
 };
 
 export function pending(c) {
-  return c.verificationVersion === 1 && c.state === 'OTA_TEST';
+  return [1,2].includes(c.verificationVersion) && c.state === 'OTA_TEST';
 }
 
 export function receiptKey(c) {
@@ -33,7 +34,7 @@ function outcome(c, code, now, batch) {
     // Installation alone never resolves a reported defect or promotes the package.
     decision:'inconclusive', summary:labels[code],
     ...(batch && {receipt:receiptKey(c), otaResult:batch.otaResult, resultAt:batch.resultAt,
-      firmwareVersion:batch.firmwareVersion, bootAttempts:batch.bootAttempts,
+      firmwareVersion:batch.firmwareVersion, deviceBuildType:buildType(batch.deviceBuildType), bootAttempts:batch.bootAttempts,
       crashDetected:batch.diagnosis?.faults?.some(f=>f.code === 'KER_FATAL_SIGNAL') || false}),
   };
 }
@@ -59,6 +60,7 @@ export async function readTestDetail(c,v,get) {
   const {verdict,detail}=await verifyBatch(c,{key},get,Date.now(),start,deadline);
   for (const field of ['outcome','resultAt','firmwareVersion','bootAttempts','otaResult'])
     if (v[field]!==verdict[field]) throw Error('Receipt changed');
+  if (c.verificationVersion===2 && v.deviceBuildType!==verdict.deviceBuildType) throw Error('Receipt build changed');
   return detail;
 }
 
@@ -75,6 +77,7 @@ async function verifyBatch(c,row,get,now,start,deadline) {
   let code = b.otaResult;
   if (code === 'confirmed') {
     if (b.firmwareVersion !== c.packageVersion) code = 'mismatch';
+    else if (c.verificationVersion===2 && (!buildType(c.targetBuildType) || b.deviceBuildType!==c.targetBuildType)) code='build_mismatch';
     else if (b.diagnosis?.faults?.some(f=>f.code === 'KER_FATAL_SIGNAL')) code = 'crash';
     else if (b.bootAttempts > 1) code = 'restarted';
     else if (b.bootAttempts === 0) code = 'no_boot';
@@ -86,12 +89,42 @@ async function verifyBatch(c,row,get,now,start,deadline) {
 export function recordVerdict(fleet,c,v) {
   if (!pending(c) || !v || c.campaignId !== v.campaignId ||
       fleet.verdicts.some(old => old.campaignId === c.campaignId)) return false;
+  if (c.verificationVersion===2 && v.outcome==='confirmed' &&
+      (!buildType(c.targetBuildType) || v.deviceBuildType!==c.targetBuildType || v.firmwareVersion!==c.packageVersion))
+    throw Error('升级回执与目标固件不一致');
   c.state = v.outcome === 'confirmed' ? 'SUMMARY' : 'ROLLBACK_OR_HOLD';
   fleet.verdicts.push(v);
   return true;
 }
 
-export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,register,finish,live,step=()=>{}}) {
+const buildType = value => ['Debug','Test','Release'].includes(value) ? value : '';
+
+// The first request is read-only for a same-version switch. Confirming it runs
+// the live probe again and binds permission to this exact device and object.
+function checkBuildSwitch(candidate,grant,deviceId,uuid,approval) {
+  const fromVersion = String(grant.deviceVersion || '').trim().replace(/^v(?=\d)/i,'');
+  const fromBuildType = buildType(grant.deviceBuildType);
+  const targetBuildType = buildType(candidate.deviceBuildType);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(fromVersion)) throw Error('设备未返回有效版本，请刷新后重试');
+  if (!targetBuildType) throw Error('候选包构建类型未知，请重新打包并上传');
+  const same = fromVersion === candidate.packageVersion;
+  const binding = {deviceId,uuid,objectKey:candidate.objectKey,fromVersion,fromBuildType,targetBuildType};
+  if (approval && (!same || Object.keys(binding).some(k=>approval[k]!==binding[k]) ||
+      !Number.isFinite(approval.expiresAt) || approval.expiresAt<Date.now()))
+    throw Error('设备、构建类型或确认时限已变化，请重新下发');
+  if (same) {
+    if (!fromBuildType) throw Error('设备未返回构建类型，无法同版本切换');
+    if (fromBuildType===targetBuildType) throw Error('设备已运行相同版本和构建类型，无需重复升级');
+    if (!approval) {
+      const error = Error('同版本切换需要确认');
+      error.switchRequest = {...binding,expiresAt:Date.now()+60000};
+      throw error;
+    }
+  }
+  return {fromVersion,fromBuildType,targetBuildType,buildSwitch:same};
+}
+
+export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,register,finish,live,approval,step=()=>{}}) {
   const version = candidate.packageVersion;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,71}$/.test(version)) throw Error('候选版本格式错误');
   const rpc = async (method,params) => {
@@ -106,9 +139,19 @@ export async function dispatchTest({candidate,deviceId,uuid,actor,signed,send,re
   if (+info?.status !== 1123 || grant?.otaVerificationVersion !== 1)
     throw Error('测试机需先安装支持 OTA 验证的基础固件');
   if (grant.mode !== 'off') throw Error('已有诊断任务，请先停止或等待结束');
+  // Older verification-capable devices may expose the version only via general info.
+  let current=grant;
+  if (!grant.deviceVersion || (String(grant.deviceVersion).replace(/^v/i,'')===version && !grant.deviceBuildType)) {
+    const general=await rpc('getDeviceGeneralInformationCommand',{});
+    current=general?.params?.deviceGeneralInformation || {};
+    if (grant.deviceVersion && current.deviceVersion!==grant.deviceVersion)
+      throw Error('设备版本已变化，请重新下发');
+  }
+  const builds=checkBuildSwitch(candidate,current,deviceId,uuid,approval);
   const now = Date.now();
   const c = {
-    campaignId:'fleet-'+crypto.randomUUID().replaceAll('-',''), verificationVersion:1,
+    campaignId:'fleet-'+crypto.randomUUID().replaceAll('-',''), verificationVersion:2,
+    ...builds,
     reportId:candidate.reportId, packageVersion:version, objectKey:candidate.objectKey,
     deviceId, uuid, targets:[deviceId], actor, mode:'manual', state:'OTA_TEST',
     command:'setRemoteOtaServiceCommand', createdAt:new Date(now).toISOString(),
@@ -162,7 +205,7 @@ export async function reconcileReceipts(snapshot, results, {actor, read, write, 
     for (const {campaign,verdict} of results) {
       const c=next.campaigns.find(item=>item.campaignId===campaign.campaignId);
       if (!c || !pending(c)) continue;
-      if (['uuid','deviceId','createdAt','verifyUntil','packageVersion','objectKey'].some(k=>c[k]!==campaign[k]))
+      if (['uuid','deviceId','createdAt','verifyUntil','packageVersion','objectKey','verificationVersion','targetBuildType'].some(k=>c[k]!==campaign[k]))
         throw Error('Campaign binding changed');
       if (recordVerdict(next,c,verdict))
         next.audit.push({actor,action:'ota-verification',target:c.campaignId,detail:verdict.outcome,at:new Date().toISOString()});
