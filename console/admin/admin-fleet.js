@@ -1,4 +1,4 @@
-import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222a';
+import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222b';
 import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
 import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
 import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
@@ -14,7 +14,7 @@ import {
 import { resolvedCreds, currentIdToken } from '../lib/auth.js';
 import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/sigv4.js?v=20261221h';
 import { filenameVersion, packageManifest } from './fleet-package.js?v=20261221h';
-import { dispatchTest, checkReceipt, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261221q';
+import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261222b';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js?v=20261221q';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
@@ -313,10 +313,12 @@ export function watchTests(state,render) {
       for (const c of fleet.campaigns.filter(pending)) {
         if (!live()) return;
         try {
+          let detail;
           const v = await checkReceipt(c,
             opts=>listS3Objects(creds,{bucket,region,...opts}),
-            key=>getS3Object(creds,{bucket,region,key}));
+            key=>getS3Object(creds,{bucket,region,key}),Date.now(),data=>{detail=data;});
           if (!live() || blocked() || request.saving) break;
+          if (detail) (request.testDetails ??= new Map()).set(c.campaignId,{verdict:v,detail});
           if (v) results.push({campaign:{...c},verdict:v});
           else (request.otaChecks ??= new Map()).set(c.campaignId,Date.now());
         } catch (_) { warning = '回执读取或校验失败，请检查存储权限、网络和设备时间。'; }
@@ -1128,6 +1130,12 @@ export function viewFleet(state, api) {
     }
   };
 
+  const testDetail=(c,v)=>{
+    if (!c || !v?.receipt || !canAct) return null;
+    const saved=request.testDetails?.get(c.campaignId);
+    return saved && ['outcome','resultAt','firmwareVersion','bootAttempts','receipt'].every(k=>saved.verdict[k]===v[k])
+      ? saved.detail : null;
+  };
   const progressModal=()=>{
     const track=state.fleetModal.track;
     const c=track.id && fleet.campaigns.find(x=>x.campaignId===track.id);
@@ -1136,7 +1144,8 @@ export function viewFleet(state, api) {
     return modalShell(zh?'测试升级进度':'Test upgrade progress',[
       h('div',{class:'fw-between ft-device'},h('strong',{},devName(track.deviceId)),
         h('span',{},(track.from?track.from+' → ':'')+track.version)),
-      transferView({track:track.restored?null:track,c,v,zh,warning:request.warning,request}),
+      transferView({track:track.restored?null:track,c,v,zh,warning:request.warning,request,
+        detail:testDetail(c,v),detailState:state.fleetModal.detailState}),
     ],[
       active?btn(zh?'核查回执':'Check receipt',()=>watchTests(state,api.render)):null,
       btn(track.busy?(zh?'正在下发…':'Dispatching…'):active?(zh?'后台跟踪':'Track in background'):(zh?'关闭':'Close'),
@@ -1146,12 +1155,26 @@ export function viewFleet(state, api) {
 
   const transfer=(c,v)=>{
     const track=transfers(state).get(c.campaignId);
-    const open=()=>{
-      state.fleetModal={type:'progress',track:track || {id:c.campaignId,deviceId:c.deviceId,version:c.packageVersion,restored:true}};
+    const open=async()=>{
+      const modal={type:'progress',track:track || {id:c.campaignId,deviceId:c.deviceId,version:c.packageVersion,restored:true}};
+      state.fleetModal=modal;
+      const live=()=>state.fleetModal===modal && currentRequest(state,request) && state.fleet===fleet &&
+        !request.stale && personCanAct(fleet,actor);
+      if (!live() || !v?.receipt || testDetail(c,v)) return api.render();
+      modal.detailState='loading';
       api.render();
+      try {
+        const creds=await resolvedCreds();
+        if (!live()) return;
+        const detail=await readTestDetail(c,v,key=>getS3Object(creds,{bucket:request.bucket,region:request.region,key}));
+        if (!live()) return;
+        (request.testDetails ??= new Map()).set(c.campaignId,{verdict:v,detail});
+        modal.detailState=null;
+      } catch (_) { modal.detailState='error'; }
+      if (live()) api.render();
     };
     return h('div',{class:'ft-row'},
-      transferView({track,c,v,zh,compact:true,warning:request.warning,request}),
+      transferView({track,c,v,zh,compact:true,warning:request.warning,request,detail:testDetail(c,v)}),
       btn(v?(zh?'查看结果':'View result'):(zh?'查看进度':'View progress'),open));
   };
 

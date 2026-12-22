@@ -38,13 +38,31 @@ function outcome(c, code, now, batch) {
   };
 }
 
-export async function checkReceipt(c, list, get, now=Date.now()) {
+export async function checkReceipt(c, list, get, now=Date.now(), onDetail) {
   const key = receiptKey(c);
   const start = Date.parse(c.createdAt), deadline = Date.parse(c.verifyUntil);
   if (!Number.isFinite(start) || deadline !== start + durationSec*1000) throw Error('无效验证窗口');
   const page = await list({prefix:key,maxKeys:1});
   const row = page.items.find(item => item.key === key);
   if (!row) return now >= deadline + 60000 ? outcome(c,'timeout',now) : null;
+  const {verdict,detail}=await verifyBatch(c,row,get,now,start,deadline);
+  onDetail?.(detail);
+  return verdict;
+}
+
+// The event handler can settle a campaign while the browser is closed. Re-open only
+// its canonical receipt on demand, with the same identity and time checks as live OTA.
+export async function readTestDetail(c,v,get) {
+  const key=receiptKey(c), start=Date.parse(c.createdAt), deadline=Date.parse(c.verifyUntil);
+  if (!Number.isFinite(start) || deadline!==start+durationSec*1000 || v.receipt!==key ||
+      v.campaignId!==c.campaignId) throw Error('Invalid receipt reference');
+  const {verdict,detail}=await verifyBatch(c,{key},get,Date.now(),start,deadline);
+  for (const field of ['outcome','resultAt','firmwareVersion','bootAttempts','otaResult'])
+    if (v[field]!==verdict[field]) throw Error('Receipt changed');
+  return detail;
+}
+
+async function verifyBatch(c,row,get,now,start,deadline) {
   const b = await readLog(c.uuid,row,get);
   if (b.campaignId !== c.campaignId || b.sessionId !== c.campaignId ||
       b.reason !== 'post_ota' || b.candidateVersion !== c.packageVersion ||
@@ -61,7 +79,8 @@ export async function checkReceipt(c, list, get, now=Date.now()) {
     else if (b.bootAttempts > 1) code = 'restarted';
     else if (b.bootAttempts === 0) code = 'no_boot';
   }
-  return outcome(c,code,now,b);
+  return {verdict:outcome(c,code,now,b),
+    detail:{health:b.diagnosis?.health,ota:b.diagnosis?.otaMetrics}};
 }
 
 export function recordVerdict(fleet,c,v) {

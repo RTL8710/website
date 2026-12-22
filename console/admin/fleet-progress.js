@@ -1,5 +1,6 @@
 // Only the dispatching page receives device progress. A matching receipt owns the verdict.
 import { h } from '../lib/ui.js';
+import { sampleDownload, liveMetrics, timingView, healthView } from './fleet-metrics.js?v=20261222b';
 
 const phases = [
   ['prepare','准备升级包','Prepare package'],
@@ -16,7 +17,13 @@ const index = key => phases.findIndex(([id])=>id===key);
 export function advance(track,phase,progress=null) {
   if (index(phase)<index(track.phase)) return;
   if (track.phase===phase && (progress===track.progress || progress<track.progress)) return;
-  Object.assign(track,{phase,progress,updated:Date.now()});
+  const now=Date.now();
+  if (phase!==track.phase) {
+    if (track.phase && track.phaseAt && index(phase)===index(track.phase)+1)
+      (track.durations ??= {})[track.phase]=now-track.phaseAt;
+    track.phaseAt=now;
+  }
+  Object.assign(track,{phase,progress,updated:now});
 }
 
 export function updateTransfer(track,data) {
@@ -31,6 +38,7 @@ export function updateTransfer(track,data) {
   }
   if (!Number.isFinite(p.progress) || p.progress<0 || p.progress>100) return;
   if (p.status===4 && index(track.phase)<=index('download')) {
+    if (!track.downloadBoundary) sampleDownload(track,p);
     // Older firmware can inherit COMPLETE/100 for the entire next transfer.
     // Keep the last measured value separate from the unverified boundary.
     if (p.progress===100) {
@@ -53,7 +61,7 @@ function elapsed(ms) {
   return [Math.floor(sec/60),sec%60].map(v=>String(v).padStart(2,'0')).join(':');
 }
 
-export function transferView({track,c,v,zh,compact=false,warning,request}) {
+export function transferView({track,c,v,zh,compact=false,warning,request,detail,detailState}) {
   const tr=(cn,en)=>zh?cn:en;
   const start=c?Date.parse(c.createdAt):track?.start;
   const end=v && (v.resultAt*1000 || Date.parse(v.at));
@@ -64,7 +72,7 @@ export function transferView({track,c,v,zh,compact=false,warning,request}) {
     const phase=track?.phase || 'receipt';
     const pos=index(phase);
     const boundary=phase==='download' && track.downloadBoundary;
-    const unknown=boundary && !track.progress;
+    const unknown=boundary && !track.progress && !(track.download?.total>0 && track.download.b===track.download.total);
     const pct=boundary || (phase==='download' && !track.progress) ? null : track?.progress;
     const lastCheck=request?.otaChecks?.get(c?.campaignId);
     const failed=track?.error;
@@ -95,7 +103,9 @@ export function transferView({track,c,v,zh,compact=false,warning,request}) {
     else if (phase==='trial') note=tr('固件已写入。设备重启后通常需试运行约 2 分钟，收到回执后确认结果。','Firmware written. Allow about 2 minutes after restart for trial verification.');
     else if (phase==='receipt') note=tr('任务已登记，等待设备回执。如已下发，请勿重复操作。','Registered. Awaiting device receipt. Do not resend.');
     else if (phase==='send' && track.accepted) note=tr('设备已受理，等待下载进度。','Accepted. Waiting for download progress.');
-    else if (phase==='download') note=tr('仅显示下载进度，安装将单独计量。','Device download progress. Installation is tracked separately.');
+    else if (phase==='download') note=track.download?
+      tr('剩余时间按平均速度估算，仅包含下载。','ETA uses average speed and covers download only.'):
+      tr('仅显示设备上报的进度，暂无速度数据。','Device progress only. Speed unavailable.');
     else if (phase==='install') note=tr('正在处理固件，请保持供电。','Keep the device powered on.');
     else if (age>=12000) note=tr('仍在等待响应，请检查网络。','Waiting for a response. Check the network.');
     const showBar=!final && !failed && !track?.failure && Number.isFinite(pct);
@@ -108,16 +118,24 @@ export function transferView({track,c,v,zh,compact=false,warning,request}) {
         h('strong',{role:'status'},title),
         showBar?h('strong',{},pct+'%'):null),
       showBar?h('progress',{max:100,value:pct,'aria-label':title}):null,
+      !final && track?liveMetrics(track,tr,now):null,
       note?h('div',{class:issue?'ft-warning':'fw-muted',role:issue?'alert':null},note):null,
       !compact && final && v.firmwareVersion?h('div',{class:'fw-between fw-muted'},
         h('span',{},tr('实际版本 ','Installed version ')+v.firmwareVersion),
         Number.isInteger(v.bootAttempts)?h('span',{},tr('启动次数 ','Boot attempts ')+v.bootAttempts):null):null,
+      final && !compact && detailState?h('div',{class:detailState==='error'?'ft-warning':'fw-muted'},
+        detailState==='loading'?tr('正在读取健康快照…','Loading health snapshots…'):
+          tr('暂时无法读取健康快照，请重新打开结果重试。','Cannot read health snapshots. Reopen to retry.')):null,
+      final && !compact && detail ? timingView(c,v,detail.ota,tr):null,
+      final && detail ? healthView(detail,tr,compact):null,
       !compact && track && !final?h('ol',{class:'ft-steps'+(stepOffset?' ft-stages':'')},
         ...(stepOffset?phases.slice(stepOffset):phases.slice(0,index('download'))).map(([id,cn,en],i)=>{
           const current=id===phase, done=i+stepOffset<pos;
+          const ms=current && track.phaseAt && !failed && !track.failure ? now-track.phaseAt : track.durations?.[id];
           return h('li',{class:done?'done':current?(issue?'problem':'current'):'','aria-current':current?'step':null},
-            h('span',{},done?'✓':String(i+1)),tr(cn,en));
+            h('span',{},done?'✓':String(i+1)),tr(cn,en),Number.isFinite(ms)?h('small',{},elapsed(ms)):null);
         })):null,
+      !compact && !final && stepOffset?h('div',{class:'fw-muted'},tr('阶段计时按本页收到的消息估算，最终以回执为准。','Live times use message arrival. Receipt measurements take precedence.')):null,
       h('div',{class:'fw-between fw-muted'},
         Number.isFinite(start) && (!final || end>=start) ? h('span',{},(c?tr('登记后耗时 ','Since registration '):tr('已耗时 ','Elapsed '))+elapsed((end||failed&&track.updated||now)-start)):null,
         !final && !failed && track?h('span',{},tr('进度变化 ','Progress changed ')+ageText):null,

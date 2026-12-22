@@ -117,3 +117,18 @@ test('capability, conditional registration, grant and explicit rejection gates',
     assert.deepEqual(calls,expected);
   }
 });
+
+test('diagnostic detail belongs only to the same verified result, no raw events in the index',async()=>{
+  const {readTestDetail}=await import('../console/admin/fleet-ota.js');
+  const d={health:{mqtt:true},otaMetrics:{before:{mqtt:false}},faults:[]};
+  const v=await check({diagnosis:d});
+  assert.equal(Object.hasOwn(v,'diagnosis'),false);
+  const get=async path=>{
+    assert.equal(path,key);
+    return gzipSync(JSON.stringify({...batch,diagnosis:d}));
+  };
+  assert.deepEqual(await readTestDetail(c,v,get),{health:d.health,ota:d.otaMetrics});
+  for (const patch of [{receipt:'other'},{outcome:'rolled_back'},{resultAt:99},{firmwareVersion:'other'}])
+    await assert.rejects(readTestDetail(c,{...v,...patch},get));
+  await assert.rejects(readTestDetail(c,v,async()=>gzipSync(JSON.stringify({...batch,campaignId:'other'}))));
+});

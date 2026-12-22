@@ -734,3 +734,76 @@ test('legacy OTA starts at 100%, receipts and progress must not be inferred from
   assert.match(paint({outcome:'rolled_back',firmwareVersion:'1.3.3',summary:'已回滚'}),/已回滚/);
   assert.match(paint({outcome:'confirmed',firmwareVersion:'1.3.4',summary:'版本一致'}),/升级成功/);
 });
+
+test('OTA telemetry uses measured bytes and monotonic duration, excludes stalls and stale frames',()=>{
+  const t={uuid:'robot',id:'test',start:Date.now(),sent:true};
+  advance(t,'send');
+  const push=(progress,downloadBytes,downloadMs,totalBytes=4194304,campaignId='test')=>updateTransfer(t,{
+    deviceUuid:'robot',method:'updateRemoteOtaStatusCommand',
+    params:{remoteOtaStatus:{status:4,progress,downloadBytes,totalBytes,downloadMs,campaignId}}});
+  const view=()=>JSON.stringify(transferView({track:t,zh:true}));
+  push(25,1048576,4000);
+  assert.match(view(),/256 KiB\/s/);
+  assert.match(view(),/00:12/);
+  push(19,200000,5000);
+  push(80,3500000,7000,4194304,'foreign');
+  assert.match(view(),/256 KiB\/s/);
+  push(25,1048576,12000);
+  assert.doesNotMatch(view(),/KiB\/s|00:12/);
+  push(50,2097152,13000);
+  assert.match(view(),/KiB\/s/);
+  push(100,4194304,14500);
+  assert.doesNotMatch(view(),/预计剩余/);
+  assert.match(view(),/等待安装确认/);
+  const u={...t,phase:'send',progress:null,downloadBoundary:false,download:null};
+  updateTransfer(u,{deviceUuid:'robot',method:'updateRemoteOtaStatusCommand',params:{remoteOtaStatus:{
+    status:4,progress:0,downloadBytes:2048,totalBytes:0,downloadMs:2000,campaignId:'test'}}});
+  const unknown=JSON.stringify(transferView({track:u,zh:true}));
+  assert.match(unknown,/1 KiB\/s/);
+  assert.doesNotMatch(unknown,/预计剩余|NaN|Infinity/);
+});
+
+test('OTA compares measured health separately from confirmation, no imputed baseline',()=>{
+  const before={mqtt:true,indexReady:true,loopEnabled:true,activeCameras:2,
+    cameras:[0,1].map(index=>({index,fps:25,stalled:false,loopOpen:true}))};
+  const after={mqtt:false,indexReady:false,loopEnabled:true,activeCameras:1,cameras:before.cameras.slice(0,1)};
+  const c={createdAt:new Date(100000).toISOString()};
+  const v={outcome:'confirmed',firmwareVersion:'1.3.5',resultAt:254,at:new Date(259000).toISOString()};
+  const ota={before:{...before,sampledAt:102},downloadMs:20500,installMs:2500,writtenAt:125,bootAt:134,downloadBytes:1048576};
+  const view=(detail)=>JSON.stringify(transferView({c,v,detail,zh:true}));
+  const html=view({ota,health:after});
+  assert.match(html,/已转正/);
+  assert.match(html,/4 项需核查/);
+  for (const text of ['录像索引','循环录像','MQTT','摄像头','00:20','00:02','00:09','02:00','00:05']) assert.ok(html.includes(text),text);
+  assert.match(view({health:after}),/未采集/);
+  assert.doesNotMatch(view({health:after}),/4 项变差|全部正常|NaN/);
+  assert.doesNotMatch(view({ota:{...ota,bootAt:9999},health:{}}),/02:00|全部正常|NaN/);
+});
+
+test('opening a settled test after cloud reconciliation reads only the bound receipt once',async()=>{
+  const c={campaignId:'fleet-'+'c'.repeat(32),state:'SUMMARY',verificationVersion:1,uuid:'robot',deviceId:'robot',
+    createdAt:new Date(0).toISOString(),verifyUntil:new Date(1800000).toISOString(),packageVersion:'1.3.5'};
+  const receipt='public/diagnostics/fleet-logs/robot/post_ota-'+c.campaignId+'.json.gz';
+  const v={campaignId:c.campaignId,receipt,outcome:'confirmed',resultAt:125,bootAttempts:1,otaResult:'confirmed',firmwareVersion:'1.3.5'};
+  const data={...JSON.parse(index()),campaigns:[c],verdicts:[v]};
+  const batch=gzipSync(JSON.stringify({schema:'device-log-batch/v1',deviceId:c.uuid,reason:'post_ota',sessionId:c.campaignId,
+    campaignId:c.campaignId,candidateVersion:c.packageVersion,firmwareVersion:c.packageVersion,bootAttempts:1,
+    otaResult:'confirmed',resultAt:125,events:[],diagnosis:{health:{mqtt:true,indexReady:false},faults:[]}}));
+  let reads=0;
+  globalThis.readIndex=async o=>{
+    if(o.key===receipt) {reads++; return batch;}
+    o.onETag('"original"');return Buffer.from(JSON.stringify(data));
+  };
+  const state={...makeState(),tab:'fleet'};
+  await loadFleetState(state);
+  const {click}=uploadFixture(state,{render(){},toast(){}});
+  click('升级管理');
+  assert.equal(reads,0);
+  await click('查看结果');
+  assert.match(render(state),/1 项需核查/);
+  assert.match(render(state),/未采集/);
+  assert.equal(reads,1);
+  click('关闭');
+  await click('查看结果');
+  assert.equal(reads,1);
+});
