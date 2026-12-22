@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, getLang, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222f';
+import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222g';
 import { inspectOta, buildBadge, uploadKey, storedBuildType, releaseUploadAllowed, officialPackage, verifyRelease } from './fleet-package.js?v=20261222f';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */

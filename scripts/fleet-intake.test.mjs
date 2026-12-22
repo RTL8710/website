@@ -135,3 +135,33 @@ test('closure isolates late evidence and allows real recurrence within cooldown'
  assert.equal(next.reports[1].evidenceTruncated,true);
  assert.equal(scan(next,13,sample(13)).reports.length,2);
 });
+
+test('test baseline rejects delayed old evidence and counts only the new endpoint of an overlapping window',()=>{
+  const resetAt=base+2000;
+  let f={...empty(),taskScan:{resetAt,start:resetAt+1,marks:{},hits:{}}};
+  f=step(f,3,sample(2,17));
+  assert.equal(f.reports.length,0);
+  const overlap=sample(4,23);
+  overlap.diagnosis.faults[0].firstSeenAt=base/1000;
+  overlap.dnsAt=base+1000;
+  f=step(f,5,overlap);
+  const finding=f.reports[0].findings[0];
+  assert.equal(finding.firstSeen,finding.lastSeen);
+  assert.equal(finding.count,1);
+  assert.ok(!finding.dnsFailure);
+  assert.equal(step(f,6,overlap).reports[0].findings[0].count,1);
+});
+
+test('only later device health updates MQTT evidence, without copying raw events',()=>{
+  const b=sample(1);
+  b.dnsAt=base+1000;
+  let f=step(empty(),1,b);
+  assert.ok(f.reports[0].findings[0].dnsFailure);
+  b.diagnosis.faults=[];
+  b.diagnosis.health={sampledAt:base/1000+70,mqtt:true};
+  f=step(f,70,b);
+  b.diagnosis.health={sampledAt:base/1000+30,mqtt:false};
+  f=step(f,80,b);
+  assert.deepEqual(f.taskScan.mqtt['d:bot'],{at:base+70000,connected:true});
+  assert.doesNotMatch(JSON.stringify(f),/private/);
+});

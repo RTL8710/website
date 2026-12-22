@@ -1,13 +1,13 @@
 import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222f';
 import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
-import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
-import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
+import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change, taskStage } from './fleet-ops.js?v=20261222g';
+import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261222g';
 import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 // Fleet index, permissions and actions. The workspace renders one section at a time.
 import { policyPanel } from './fleet-policy.js?v=20261221m';
-import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221n';
+import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261222g';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261222f';
+import { workspace } from './fleet-workspace.js?v=20261222g';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -216,7 +216,9 @@ async function scanTasks(state,render) {
           return bytes;
         });
         // No raw event text is needed past validation.
-        entries.push({row,batch:{deviceId:id,firmwareVersion:batch.firmwareVersion,diagnosis:batch.diagnosis,truncated:batch.truncated}});
+        const dnsAt=batch.events.reduce((last,e)=>Number.isFinite(Date.parse(e.ts)) &&
+          /AWS_IO_DNS_QUERY_FAILED|DNS.*(?:fail|timeout)/i.test(e.message) ? Math.max(last,Date.parse(e.ts)) : last,0);
+        entries.push({row,batch:{deviceId:id,dnsAt,firmwareVersion:batch.firmwareVersion,diagnosis:batch.diagnosis,truncated:batch.truncated}});
       } catch {
         if (!downloaded && !(row.size>2097152)) { failed=true; break; }
         // Isolate corrupt or oversized objects so a single bad upload cannot block the fleet.
@@ -704,7 +706,7 @@ function stageOf(fleet, r) {
   return {key:'need_pkg',label:'待修复'};
 }
 
-const ACTIVE_KEYS = ['review', 'ready', 'need_pkg', 'testing', 'waiting', 'issue'];
+const ACTIVE_KEYS = ['triage','recheck','review', 'ready', 'need_pkg', 'testing', 'waiting', 'issue'];
 
 export function viewFleet(state, api) {
   const fleet = state.fleet;
@@ -751,8 +753,20 @@ export function viewFleet(state, api) {
   for (const row of rows) {
     row.model=(state.devices||[]).find(d=>(d.uuid||d.deviceUuid||d.id)===row.device)?.modelName || '';
   }
+  const byReport=new Map(rows.map(row=>[row.r,row]));
+  const latestTicket=new Map(rows.map(row=>[row.id,row]));
   for (const r of allReports) {
     const stage=stageMap.get(r.reportId);
+    // Bulk approvals and multi-device reports keep their existing review boundaries.
+    if (r.devices?.length===1 && r.findings?.length===1) {
+      const row=byReport.get(r);
+      const latest=latestTicket.get(JSON.stringify([r.devices[0],r.findings[0].code]));
+      // A later occurrence owns the ticket. Never hide an existing package or OTA test.
+      if (!row && r.source==='device' && latest?.r.source==='device' &&
+          ['review','need_pkg'].includes(stage.key) && latest.seen>Date.parse(r.findings[0].lastSeen))
+        stageMap.set(r.reportId,{key:'inactive',label:getLang().startsWith('zh')?'已归并':'Merged'});
+      else stageMap.set(r.reportId,taskStage(stage,row));
+    }
     if (['review','need_pkg','ready'].includes(stage.key) && finished(ops,r)) {
       stageMap.set(r.reportId,{key:'inactive',label:getLang().startsWith('zh')?'工单已移出':'Inactive ticket'});
     }
@@ -995,7 +1009,7 @@ export function viewFleet(state, api) {
 
   state.fleetDraft = state.fleetDraft || { person: '', device: '', code: '' };
 
-  const openReport = (r) => { state.fleetReportView = r.reportId; api.render(); };
+  const openReport = (r,action) => { state.fleetTicketAction=action; state.fleetReportView = r.reportId; api.render(); };
   const viewing = state.fleetReportView ? allReports.find((r) => r.reportId === state.fleetReportView) : null;
   const closeModal = () => { state.fleetModal = null; state.fleetUploadDraft = null; state.fleetDispatchDraft = null; api.render(); };
 
@@ -1501,6 +1515,8 @@ export function viewFleet(state, api) {
       if (!guard()) return;
       request.ops=snapshot;
       request.cases=next.cases.filter(c=>c.status==='published');
+      if (state.fleetTicketAction) state.fleetReportView=null;
+      state.fleetTicketAction=null;
       api.toast(zh?'处理记录已保存':'Action saved');
     } catch {
       request.opsError=true;
@@ -1509,7 +1525,7 @@ export function viewFleet(state, api) {
     api.render();
   }
   const panels=viewing && request.ops ? rows.filter(row=>row.r===viewing).map(row=>
-    ticketPanel({row,zh,canAct:canAct&&!request.opsError,save:saveTicket,policy:fleet.taskPolicy,busy:request.opsBusy})):[];
+    ticketPanel({row,zh,initialAction:state.fleetTicketAction,canAct:canAct&&!request.opsError,save:saveTicket,policy:fleet.taskPolicy,busy:request.opsBusy})):[];
   const ai=viewing && jobs.filter(j=>j.source==='manual-ai' && j.parentReportId===viewing.reportId).at(-1);
   const modal = state.fleetModal && modalFor[state.fleetModal.type] ? modalFor[state.fleetModal.type]() : null;
 
@@ -1522,14 +1538,14 @@ export function viewFleet(state, api) {
           personCanAct(fleet,actor),zh) : null,
       ai, requestAI:canAct && viewing.source==='device' && viewing.objectKey && fleet.mode!=='paused' &&
         (!ai || ai.state==='AI_FAILED') ? ()=>requestAnalysis(viewing) : null,
-      approve: canAct ? (d) => approve(viewing, d) : null,
+      approve: canAct && stageMap.get(viewing.reportId)?.key==='review' ? (d) => approve(viewing, d) : null,
     }) : null,
     modal,
     hero,
     request.opsError ? h('div',{class:'fw-alert',role:'alert'},zh?'工单记录读取失败或状态冲突，已暂停新建工单。请刷新重试。':'Ticket ledger unavailable. Intake paused. Refresh to retry.') : null,
     request.stale || request.warning ? h('div',{class:'fw-alert',role:'alert'},
       request.stale ? '保存失败或状态冲突，请刷新后核对，以云端为准。' : request.warning) : null,
-    workspace({state,fleet,api,transfer,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
+    workspace({state,fleet,api,transfer,canAct,ticketActions:request.ops&&!request.opsError,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
       openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,
       deviceOptions,codeOptions,waiting,observeN,
       scan:()=>{request.scanDone=scanTasks(state,api.render);},scanNote:request.scanning ? (zh?'正在检查新增诊断…':'Checking new diagnoses…') : request.scanNote,

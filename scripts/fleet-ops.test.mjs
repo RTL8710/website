@@ -49,3 +49,37 @@ test('CAS create, edit and stale failures never permit blind overwrites',async()
  await assert.rejects(readOps(async()=>Buffer.from('{}')));
  await assert.rejects(readOps(async()=>{throw Error('S3 GET 403: denied')}));
 });
+
+import {taskStage,closedAt} from '../console/admin/fleet-ops.js';
+import {intake} from '../console/admin/fleet-intake.js';
+test('one-off ignore only hides the reviewed occurrence, even within cooldown',()=>{
+  const code='REMOTE_MQTT_CONNECT_FAIL', device='bot', now=start/1000;
+  const step=(fleet,t)=>intake(fleet,[{
+    row:{key:'public/diagnostics/fleet-logs/bot/'+t+'.json.gz',lastModified:new Date(t*1000+3000).toISOString()},
+    batch:{deviceId:device,diagnosis:{version:1,faults:[{code,firstSeenAt:now,updatedAt:t,severity:'error',count:13}]}}
+  }],t*1000,r=>finished(ops,r),(id,c,s)=>ignored(ops,id,c,s*1000),(id,c)=>closedAt(ops,id,c)).fleet;
+  let ops=emptyOps(), f=step({reports:[],jobs:[],audit:[],campaigns:[],verdicts:[]},now);
+  ops=change(ops,tickets(f,ops)[0],{action:'ignore',note:'误报',hours:-1},'ops',start+5000);
+  assert.ok(finished(ops,f.reports[0]));
+  f=step(f,now+10);
+  assert.equal(f.reports.length,2);
+  assert.ok(!finished(ops,f.reports[1]));
+  assert.equal(tickets(f,ops)[0].stage,'reopened');
+  assert.equal(tickets(f,ops)[0].count,1);
+});
+test('network and hardware are triaged independently of approval, recovery needs positive evidence',()=>{
+  const {fleet,row,act}=fixture();
+  const r=fleet.reports[0], f=r.findings[0];
+  r.status='APPROVED';
+  const stage=()=>taskStage({key:'need_pkg'},row()).key;
+  f.code='KER_FATAL_SIGNAL';assert.equal(stage(),'need_pkg');
+  f.code='KER_CAMERA_DRIVER';assert.equal(stage(),'triage');assert.equal(row().route,'camera');
+  f.code='HW_NET_DNS_FAIL';assert.equal(row().route,'dns');
+  f.code='REMOTE_MQTT_CONNECT_FAIL';assert.equal(stage(),'triage');
+  fleet.taskScan={mqtt:{'d:robot':{at:start+65000,connected:true}}};
+  assert.equal(stage(),'triage');
+  f.count=1;assert.equal(stage(),'recheck');
+  assert.equal(row().stage,'observing');
+  act('transfer','repeated on clean network');assert.equal(stage(),'need_pkg');
+  act('recover','operator verified');assert.equal(stage(),'recheck');
+});

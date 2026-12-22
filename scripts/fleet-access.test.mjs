@@ -887,3 +887,26 @@ test('OTA summary keeps live progress visible and only expands health for issues
   assert.doesNotMatch(JSON.stringify(paint({})),/全部正常|4 项正常/);
   assert.equal(parts(transferView({track,zh:true,compact:true}),'details').length,0);
 });
+
+test('approved MQTT failure offers triage actions, not a mandatory firmware upload',async()=>{
+  const {state,click,writes}=await workspaceFixture();
+  await state.fleetRequest.opsDone;
+  const f=state.fleet;
+  f.reports=[{...f.reports[0],source:'device',status:'APPROVED',findings:[{code:'REMOTE_MQTT_CONNECT_FAIL',severity:'error',count:24,dnsFailure:true}]}];
+  assert.match(render(state),/检查 DNS/);
+  assert.doesNotMatch(render(state),/上传修复包/);
+  click('忽略');
+  assert.equal(state.fleetTicketAction,'ignore');
+  assert.match(render(state),/仅忽略本次/);
+  assert.equal(writes.length,0);
+});
+
+test('a superseded device report cannot return as a second pending fix',async()=>{
+  const {state,element}=await workspaceFixture();
+  await state.fleetRequest.opsDone;
+  state.fleet.reports=[1,2].map(n=>({reportId:'r'+n,devices:['robot'],source:'device',
+    status:n===1?'APPROVED':'WAIT_CONFIRM',updatedAt:new Date(n*10000).toISOString(),
+    findings:[{code:'REMOTE_MQTT_CONNECT_FAIL',severity:'error',count:4,lastSeen:new Date(n*10000).toISOString()}]}));
+  assert.equal(element(n=>n?.props?.class==='glass fw-stat fw-triage').kids.at(-1).kids[0],'1');
+  assert.equal(element(n=>n?.props?.class==='glass fw-stat fw-need_pkg').kids.at(-1).kids[0],'0');
+});

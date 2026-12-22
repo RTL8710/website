@@ -1,4 +1,5 @@
 // Presentation only. Approvals, uploads, test dispatch and receipt checks stay in admin-fleet.
+import { available } from './fleet-ops.js?v=20261222g';
 import { buildBadge } from './fleet-package.js?v=20261222f';
 import { h } from '../lib/ui.js';
 import { getLang } from './i18n.js';
@@ -45,6 +46,8 @@ function pages(items,source,render,draw) {
 function taskTypes() {
   return {
     review:[tr('待审批','Review'),'clipboard-check'],
+    triage:[tr('待排查','Triage'),'stethoscope'],
+    recheck:[tr('待复查','Recheck'),'clipboard-check'],
     need_pkg:[tr('待修复','Needs fix'),'screwdriver-wrench'],
     ready:[tr('待下发','Ready'),'box-archive'],
     testing:[tr('验证中','Verifying'),'satellite-dish'],
@@ -82,7 +85,7 @@ export function workspace(ctx) {
       items.push({key:activeTest(test)?'testing':'issue',test});
   }
   const archived=[...stageMap.values()].filter(s=>s.key==='archived').length + independent.filter(p=>p.archivedAt).length;
-  const order = ['issue','review','ready','need_pkg','testing'];
+  const order = ['issue','triage','review','ready','need_pkg','testing','recheck'];
   items.sort((a,b)=>order.indexOf(a.key)-order.indexOf(b.key));
   const jump = (tab,filter) => {
     const entering=tab==='tasks' && ui.tab!==tab;
@@ -96,7 +99,9 @@ export function workspace(ctx) {
     ui.target=test.campaignId;
     jump('upgrade');
   }
-  const stats = h('div',{class:'fw-stats'},...['review','need_pkg','ready','testing','issue'].map(k=>{
+  const counters=['review','triage','need_pkg','ready','testing','recheck','issue'].filter(k=>
+    !['triage','recheck'].includes(k) || items.some(x=>x.key===k));
+  const stats = h('div',{class:'fw-stats',style:{'--fw-count':String(counters.length)}},...counters.map(k=>{
     const active = ui.tab==='tasks' && ui.filter===k;
     const n = items.filter(x=>x.key===k).length;
     return h('button',{type:'button',class:'glass fw-stat fw-'+k,'aria-pressed':String(active),
@@ -128,6 +133,14 @@ export function workspace(ctx) {
     return actions(!prior.length ? button(tr('移出待下发','Remove from queue'),()=>manageReady(pkg)) : null,
       button(tr('下发到测试机','Send to test device'),()=>openDispatch(null,pkg),'primary',fleet.mode==='paused'));
   }
+  function ticketActions(row) {
+    if (!row || !canAct || !ctx.ticketActions) return [];
+    const labels={recover:tr('标记已恢复','Recovered'),ignore:tr('忽略','Ignore'),
+      transfer:tr('转交研发','Escalate'),close:tr('确认关闭','Close')};
+    const allowed=available(row);
+    return Object.keys(labels).filter(k=>allowed.includes(k)).map(k=>
+      button(labels[k],()=>openReport(row.r,k),k==='close'?'primary':''));
+  }
   function taskRow({key,r,group:g,test,pkg}) {
     if (pkg) return h('div',{class:'fw-item'},h('div',{class:'fw-row'},
       badge(types.ready[0],'ready'),
@@ -140,10 +153,20 @@ export function workspace(ctx) {
     const multiple = g && g.reports.length>1;
     const expanded = multiple && ui.expanded.has(code);
     const v = test && byTest.get(test.campaignId);
+    const row=!multiple && stageMap.get(r?.reportId)?.row;
+    const advice={
+      dns:tr('检查 DNS 解析及网络出口','Check DNS and uplink'),
+      network:tr('检查网络与 MQTT 连接','Check network and MQTT'),
+      camera:tr('售后检查摄像头供电、接线和画面','Support: check camera power, wiring and video'),
+      software:tr('复现问题，核对固件和日志','Reproduce and check firmware logs')
+    }[row?.route];
     const hint = {
+      triage:[advice,row?.connectedAt?tr('MQTT 已重连，检查是否反复断开','Reconnected, check for repeated drops'):''].filter(Boolean).join(' · '),
+      recheck:row?.stage==='observing'?tr('MQTT 已重连，观察稳定性','MQTT reconnected, check stability'):
+        row?.stage==='verify'?tr('升级已转正，复查原故障','Verify the original fault'):tr('已标记恢复，复查后关闭','Review before closure'),
       review:multiple ? tr('批准将保留最新一份，其余合并','Approval keeps the latest and merges the others') : '',
       ready:tr('修复包 ','Candidate ')+latest.get(r?.reportId)?.packageVersion+tr(' 已就绪',' ready'),
-      need_pkg:tr('已批准，等待上传候选包','Approved, awaiting candidate'),
+      need_pkg:tr('研发排查 · 等待修复方案','Engineering · Awaiting a fix'),
       testing:test?.verifyUntil ? tr('验证截至 ','Verify by ')+fmtTime(test.verifyUntil) : tr('等待判定','Awaiting verdict'),
       issue:v?.summary || tr('需核查升级结果','Check upgrade result'),
     }[key];
@@ -163,6 +186,7 @@ export function workspace(ctx) {
             if (expanded) ui.expanded.delete(code); else ui.expanded.add(code);
             api.render();
           }) : r ? view(r) : null,
+          ...ticketActions(row),
           ['issue','testing'].includes(key) ? button(tr('查看验证','Verification'),()=>showTest(test)) : null,
           g && canAct ? button(multiple?tr('全部驳回','Reject group'):tr('驳回','Reject'),
             ()=>multiple?rejectReports(g.reports,code):approve(r,'reject'),'danger') : null,

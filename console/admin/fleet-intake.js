@@ -71,19 +71,31 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
   const settings=policy(fleet.taskPolicy);
   const taskScan=structuredClone(fleet.taskScan || {start:now-day,marks:{},hits:{}});
   const reports=[...fleet.reports], jobs=[...fleet.jobs];
+  const reset=taskScan.resetAt || 0;
   let created=0, merged=0, unsupported=0;
   for (const {row,batch} of entries) {
     const id=deviceOf(row.key), at=Date.parse(row.lastModified);
     if (!id || id!==batch.deviceId || !Number.isFinite(at)) throw Error('设备与日志路径不匹配');
+    if (reset && at<=reset) continue;
     const mark=taskScan.marks['d:'+id];
     if (mark && (at<mark.at || (at===mark.at && mark.keys.includes(row.key)))) continue;
     taskScan.marks['d:'+id]={at,keys:mark?.at===at?[...mark.keys,row.key]:[row.key]};
     if (batch.diagnosis?.version!==1 || !Array.isArray(batch.diagnosis.faults)) { unsupported++; continue; }
+    // Use a timestamped device measurement only. Silence and an OTA receipt prove nothing about MQTT.
+    const health=batch.diagnosis.health, sampled=health?.sampledAt*1000;
+    if (typeof health?.mqtt==='boolean' && Number.isSafeInteger(health.sampledAt) &&
+        sampled>reset && sampled<=at+300000) {
+      const readings=taskScan.mqtt ||= {};
+      const prev=readings['d:'+id];
+      if (!prev || sampled>prev.at || (sampled===prev.at && !health.mqtt))
+        readings['d:'+id]={at:sampled,connected:health.mqtt};
+    }
     for (const f of batch.diagnosis.faults.slice(0,64)) {
       if (!f || !validCode(f.code) ||
           !Number.isSafeInteger(f.count) || f.count<1 || f.count>1000000 ||
           !Number.isSafeInteger(f.firstSeenAt) || !Number.isSafeInteger(f.updatedAt) ||
           f.firstSeenAt<=0 || f.firstSeenAt>f.updatedAt || f.updatedAt*1000>at+300000) continue;
+      if (f.updatedAt*1000<=reset) continue;
       const module=f.module ?? legacyModule(f.code);
       const severity=f.severity==='fatal'?'critical':f.severity;
       if (!settings.modules.includes(module) || !fields.minSeverity(severity)) continue;
@@ -92,15 +104,19 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
       const key=id+':'+f.code;
       const hit=taskScan.hits[key] ||= {last:0,count:0};
       if (f.updatedAt<=hit.last) continue;
-      const closed=closedAt(id,f.code);
+      const closed=Math.max(reset,closedAt(id,f.code));
       if (closed && f.updatedAt*1000<=closed) continue;
-      if (closed && hit.opened<=closed && !(hit.since>closed)) {
+      // A delayed upload may have opened the prior task well after the dismissed occurrence.
+      if (closed && hit.last*1000<=closed) {
+        hit.opened=0;
         hit.count=0;
         hit.last=Math.max(hit.last,Math.floor(closed/1000));
       }
       const evidenceTruncated=batch.truncated===true;
       // Overlapping snapshots do not identify individual events. Count only the proven new endpoint.
-      const n=f.firstSeenAt<=hit.last ? 1 : f.count;
+      const n=f.firstSeenAt<=hit.last || f.firstSeenAt*1000<=closed ? 1 : f.count;
+      const dns=module==='mqtt' && batch.dnsAt>=Math.max(closed+1,f.firstSeenAt*1000) &&
+        batch.dnsAt<=f.updatedAt*1000+60000 ? {dnsFailure:true} : {};
       hit.last=f.updatedAt;
       if (isIgnored(id,f.code,f.updatedAt)) { hit.count=0; continue; }
       const date=new Date(at).toISOString(), lastSeen=new Date(f.updatedAt*1000).toISOString();
@@ -108,7 +124,7 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
         r.devices[0]===id && r.findings[0].code===f.code && !isTerminal(r));
       if (pos>=0) {
         const r=reports[pos], prev=r.findings[0];
-        const finding={...prev,firmwareVersion:typeof batch.firmwareVersion==="string"?batch.firmwareVersion.slice(0,72):prev.firmwareVersion,lastSeen,count:prev.count+n,severity:rank[severity]>rank[prev.severity]?severity:prev.severity};
+        const finding={...prev,...dns,firmwareVersion:typeof batch.firmwareVersion==="string"?batch.firmwareVersion.slice(0,72):prev.firmwareVersion,lastSeen,count:prev.count+n,severity:rank[severity]>rank[prev.severity]?severity:prev.severity};
         reports[pos]={...r,findings:[finding],updatedAt:date,objectKey:row.key,evidenceTruncated};
         merged++;
         continue;
@@ -122,7 +138,7 @@ export function intake(fleet,entries,now=Date.now(),isTerminal=()=>false,isIgnor
       if (hit.count<rule.minHits) continue;
       const token=crypto.randomUUID(), jobId='j-device-'+token, reportId='r-device-'+token;
       const version=typeof batch.firmwareVersion==='string'?batch.firmwareVersion.slice(0,72):'';
-      const finding={code:f.code,module,deviceId:id,firmwareVersion:version,count:hit.count,severity:hit.severity,
+      const finding={...dns,code:f.code,module,deviceId:id,firmwareVersion:version,count:hit.count,severity:hit.severity,
         firstSeen:new Date(hit.first*1000).toISOString(),lastSeen};
       reports.push({source:'device',reportId,jobId,status:'WAIT_CONFIRM',actionLevel:'needs_confirm',
         devices:[id],firmwareVersions:version?{[version]:1}:{},updatedAt:date,objectKey:row.key,evidenceTruncated,
