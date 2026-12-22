@@ -36,10 +36,18 @@ export function liveMetrics(track,tr,now) {
   const moving=d.ms>=1000 && d.b>0 && now-d.at<8000 && d.ms-d.lastMs<8000;
   const rate=moving ? d.b*1000/d.ms : null;
   const eta=rate && d.total>d.b ? Math.ceil((d.total-d.b)/rate) : null;
-  return h('div',{class:'ft-metrics'},
-    stat(tr('已下载','Downloaded'),d.total && d.b>=1048576?+(d.b/1048576).toFixed(1)+' / '+bytes(d.total):bytes(d.b)),
-    stat(tr('平均下载速度','Avg. speed'),rate?bytes(Math.round(rate))+'/s':'—'),
-    eta ? stat(tr('下载预计剩余','Download ETA'),eta>=3600?Math.ceil(eta/60)+tr(' 分钟',' min'):time(eta*1000)):null);
+  const size=d.total && d.b>=1048576 ? +(d.b/1048576).toFixed(1)+' / '+bytes(d.total) : bytes(d.b);
+  return h('div',{class:'ft-live'},
+    h('div',{class:'ft-data'},h('span',{},size),
+      rate?h('span',{title:tr('平均下载速度','Average speed')},bytes(Math.round(rate))+'/s'):null),
+    eta ? h('span',{class:'ft-eta'},tr('下载预计剩余 ','Download ETA '),h('b',{},
+      eta>=3600?Math.ceil(eta/60)+tr(' 分钟',' min'):time(eta*1000))):null);
+}
+
+export function disclosure(title,info,body,open=false) {
+  return h('details',{class:'ft-section',open},
+    h('summary',{},h('strong',{},title),info,h('i',{class:'fa-solid fa-chevron-down','aria-hidden':'true'})),
+    body);
 }
 
 function since(start,end) {
@@ -57,16 +65,15 @@ export function timingView(c,v,m,tr) {
     [tr('登记至下载','Dispatch'),since(registered,first)],
     [tr('下载','Download'),m?.downloadMs],
     [tr('备份与安装','Install'),m?.installMs],
-    [tr('重启至进程启动','Relaunch'),ordered?since(written,boot):null],
+    [tr('重启','Relaunch'),ordered?since(written,boot):null],
     [tr('启动至转正','Trial'),ordered && (v.otaResult==='confirmed'||v.outcome==='confirmed')?since(boot,result):null],
-    [tr('结果至平台核查','Receipt check'),since(result,settled)],
+    [tr('回执核查','Receipt check'),since(result,settled)],
   ];
   if (!m && !duration(rows.at(-1)[1])) return null;
   const avg=duration(m?.downloadMs) && m.downloadMs>0 && bounded(m.downloadBytes,Number.MAX_SAFE_INTEGER) &&
     m.downloadBytes>0 && v.otaResult!=='download_failed' ? bytes(Math.round(m.downloadBytes*1000/m.downloadMs))+'/s' : null;
-  return h('div',{class:'ft-section'},
-    h('div',{class:'fw-between'},h('strong',{},tr('阶段耗时','Stage times')),
-      avg?h('span',{class:'fw-muted'},tr('平均下载 ','Avg. download ')+avg):null),
+  return disclosure(tr('阶段耗时','Stage times'),
+    h('span',{},avg?tr('均速 ','Avg. ')+avg:''),
     h('div',{class:'ft-metrics'},...rows.map(([label,ms])=>stat(label,duration(ms)?time(ms):'—'))));
 }
 
@@ -101,22 +108,26 @@ function evaluate(s,tr) {
 
 export function healthView(detail,tr,compact) {
   const pre=evaluate(detail.ota?.before,tr), post=evaluate(detail.health,tr);
-  let issues=0;
+  let issues=0, measured=0, paired=0;
   const rows=post.map(([name,b],i)=>{
     const a=pre[i][1];
     const lost=b.good<a.good || (a.good>0 && b.inactive);
     const issue=b.ok===false || lost;
     if (issue) issues++;
+    if (b.ok!==undefined) {
+      measured++;
+      if (a.ok!==undefined) paired++;
+    }
     return h('tr',{},h('th',{scope:'row'},name),h('td',{},a.text),
-      h('td',{class:issue?'ft-risk':''},b.text,issue?' ⚠':''));
+      h('td',{class:issue?'ft-risk':''},issue?h('i',{class:'fa-solid fa-triangle-exclamation','aria-hidden':'true'}):null,b.text));
   });
   const label=issues?issues+tr(' 项需核查',' to review'):null;
   if (compact) return label?h('span',{class:'ft-risk'},label):null;
-  return h('div',{class:'ft-section'},
-    h('div',{class:'fw-between'},h('strong',{},tr('健康对比','Health comparison')),
-      label?h('strong',{class:'ft-risk'},label):null),
+  const summary=label || (measured===4 && paired===4 ? tr('4 项正常','4 healthy') :
+    paired===0 ? tr('无完整对比','No comparisons') : paired+tr(' 项可对比',' comparable'));
+  return disclosure(tr('健康对比','Health comparison'),
+    h('span',{class:issues?'ft-risk':paired===4?'ft-good':''},summary),
     h('table',{class:'ft-health'},
-      h('thead',{},h('tr',{},...[tr('检查项','Check'),tr('升级前','Before'),tr('回执采样','At receipt')].map(x=>h('th',{scope:'col'},x)))),
-      h('tbody',{},...rows)),
-    h('div',{class:'fw-muted'},tr('录像按打开的片段计数，索引检查数据库是否就绪。缺失数据不作判断。','Open recording segments and index availability only. Missing data is inconclusive.')));
+      h('thead',{},h('tr',{},...[tr('检查项','Check'),tr('升级前','Before'),tr('回执时','At receipt')].map(x=>h('th',{scope:'col'},x)))),
+      h('tbody',{},...rows)),issues>0);
 }

@@ -1,6 +1,6 @@
 // Only the dispatching page receives device progress. A matching receipt owns the verdict.
 import { h } from '../lib/ui.js';
-import { sampleDownload, liveMetrics, timingView, healthView } from './fleet-metrics.js?v=20261222b';
+import { sampleDownload, disclosure, liveMetrics, timingView, healthView } from './fleet-metrics.js?v=20261222c';
 
 const phases = [
   ['prepare','准备升级包','Prepare package'],
@@ -74,7 +74,7 @@ export function transferView({track,c,v,zh,compact=false,warning,request,detail,
     const boundary=phase==='download' && track.downloadBoundary;
     const unknown=boundary && !track.progress && !(track.download?.total>0 && track.download.b===track.download.total);
     const pct=boundary || (phase==='download' && !track.progress) ? null : track?.progress;
-    const lastCheck=request?.otaChecks?.get(c?.campaignId);
+
     const failed=track?.error;
     const trialWaiting=phase==='trial' && age>=150000;
     const stalled=age>=30000 && ['download','install','send'].includes(phase);
@@ -90,69 +90,88 @@ export function transferView({track,c,v,zh,compact=false,warning,request,detail,
       : phase==='send' && track?.accepted ? tr('设备已受理','Command accepted')
       : tr(phases[pos][1],phases[pos][2])+(failed?tr('失败',' failed'):'');
     let note='';
-    if (final) note=failed && ['unarmed','rejected'].includes(v.outcome) ? failed : v.summary;
+    if (final) note=ok?'':failed && ['unarmed','rejected'].includes(v.outcome) ? failed : v.summary;
     else if (failed) note=failed;
     else if (warning) note=warning;
     else if (track?.failure) note=tr('等待回执确认原因，请勿重复下发。','Awaiting receipt. Do not resend.');
     else if (phase==='send' && track.uncertain) note=tr('未收到下发应答，设备可能已开始升级。请勿重复下发，等待回执。','No acknowledgement. Do not resend. Waiting for receipt.');
     else if (trialWaiting) note=tr('试运行结果尚未返回。请核查设备在线状态和实际版本，勿重复下发。','Trial result pending. Check connectivity and installed version. Do not resend.');
     else if (boundary && stalled) note=tr('进度暂未更新，等待安装状态。请勿重复下发。','No progress change. Awaiting installation status. Do not resend.');
-    else if (unknown) note=tr('设备已响应，下载比例暂不可靠。收到安装状态后会自动更新。','Device responded. The download percentage is unreliable. Waiting for installation status.');
-    else if (boundary) note=tr('设备已报告下载结束，尚未收到安装状态。','Download reported complete. Awaiting installation status.');
-    else if (stalled) note=tr('进度暂未更新，请检查设备网络。仍在等待回执，请勿重复下发。','No recent update. Check connectivity and wait for the receipt.');
-    else if (phase==='trial') note=tr('固件已写入。设备重启后通常需试运行约 2 分钟，收到回执后确认结果。','Firmware written. Allow about 2 minutes after restart for trial verification.');
-    else if (phase==='receipt') note=tr('任务已登记，等待设备回执。如已下发，请勿重复操作。','Registered. Awaiting device receipt. Do not resend.');
-    else if (phase==='send' && track.accepted) note=tr('设备已受理，等待下载进度。','Accepted. Waiting for download progress.');
-    else if (phase==='download') note=track.download?
-      tr('剩余时间按平均速度估算，仅包含下载。','ETA uses average speed and covers download only.'):
-      tr('仅显示设备上报的进度，暂无速度数据。','Device progress only. Speed unavailable.');
-    else if (phase==='install') note=tr('正在处理固件，请保持供电。','Keep the device powered on.');
-    else if (age>=12000) note=tr('仍在等待响应，请检查网络。','Waiting for a response. Check the network.');
-    const showBar=!final && !failed && !track?.failure && Number.isFinite(pct);
-    const stepOffset=pos>=index('download') ? index('download') : 0;
-    const tone=ok?'ready':final || failed || track?.failure?'issue':issue || boundary?'waiting':'testing';
-    const ageText=age<1000?tr('刚刚','just now'):age<60000?
-      Math.floor(age/1000)+tr(' 秒前','s ago'):elapsed(age)+tr(' 前',' ago');
+    else if (stalled) note=tr('进度暂未更新，请检查网络。请勿重复下发。','No update. Check network. Do not resend.');
+    else if (phase==='trial') note=tr('试运行约 2 分钟','Trial takes about 2 min');
+    else if (phase==='receipt') note=tr('等待设备回执，请勿重复下发。','Waiting for receipt. Do not resend.');
+    else if (phase==='install') note=tr('请保持供电','Keep power connected');
+    else if (pos<index('download') && age>=12000) note=tr('等待响应，请检查网络','Check network');
+    const measured=!final && !failed && !track?.failure && Number.isFinite(pct) && pct>=0 && pct<=100;
+    const tone=ok?'ready':final || failed || track?.failure?'issue':issue?'waiting':'testing';
+    const icon=ok?'check':issue?'exclamation':phase==='download'&&!boundary?'arrow-down':'clock';
+    const meta=[
+      final && v.firmwareVersion ? tr('实际版本 ','Installed ')+v.firmwareVersion:null,
+      final && Number.isInteger(v.bootAttempts)?tr('启动 ','Boots ')+v.bootAttempts+tr(' 次',''):null,
+      (final || compact) && Number.isFinite(start) && (!final || end>=start) ?
+        tr('耗时 ','Elapsed ')+elapsed((end||failed&&track.updated||now)-start):null,
+    ].filter(Boolean).join(' · ');
+    const stages=[['download','下载','Download'],['install','安装','Install'],['trial','试运行','Trial'],['receipt','回执','Receipt']];
     return [
-      h('div',{class:'fw-between ft-head fw-'+tone},
-        h('strong',{role:'status'},title),
-        showBar?h('strong',{},pct+'%'):null),
-      showBar?h('progress',{max:100,value:pct,'aria-label':title}):null,
-      !final && track?liveMetrics(track,tr,now):null,
-      note?h('div',{class:issue?'ft-warning':'fw-muted',role:issue?'alert':null},note):null,
-      !compact && final && v.firmwareVersion?h('div',{class:'fw-between fw-muted'},
-        h('span',{},tr('实际版本 ','Installed version ')+v.firmwareVersion),
-        Number.isInteger(v.bootAttempts)?h('span',{},tr('启动次数 ','Boot attempts ')+v.bootAttempts):null):null,
+      h('div',{class:'ft-head fw-'+tone},
+        compact?null:measured?
+          h('div',{class:'ft-ring',role:'progressbar','aria-label':title,'aria-valuenow':pct,
+            style:{'--ft-pct':pct+'%'}},h('b',{},pct+'%')):
+          h('div',{class:'ft-icon','aria-hidden':'true'},h('i',{class:'fa-solid fa-'+icon})),
+        h('div',{class:'ft-info'},
+          h('strong',{role:'status'},title,compact && measured?' · '+pct+'%':null),
+          meta?h('div',{class:'ft-meta'},meta):null,
+          !final && track && !compact?liveMetrics(track,tr,now):null,
+          !issue && note && !compact?h('div',{class:'ft-meta'},note):null)),
+      issue && note?h('div',{class:'ft-warning',role:'alert'},note):null,
       final && !compact && detailState?h('div',{class:detailState==='error'?'ft-warning':'fw-muted'},
-        detailState==='loading'?tr('正在读取健康快照…','Loading health snapshots…'):
-          tr('暂时无法读取健康快照，请重新打开结果重试。','Cannot read health snapshots. Reopen to retry.')):null,
-      final && !compact && detail ? timingView(c,v,detail.ota,tr):null,
+        detailState==='loading'?tr('读取健康数据…','Loading health…'):tr('健康数据读取失败，请重新打开','Reopen to retry health data')):null,
       final && detail ? healthView(detail,tr,compact):null,
-      !compact && track && !final?h('ol',{class:'ft-steps'+(stepOffset?' ft-stages':'')},
-        ...(stepOffset?phases.slice(stepOffset):phases.slice(0,index('download'))).map(([id,cn,en],i)=>{
-          const current=id===phase, done=i+stepOffset<pos;
-          const ms=current && track.phaseAt && !failed && !track.failure ? now-track.phaseAt : track.durations?.[id];
+      final && !compact && detail ? timingView(c,v,detail.ota,tr):null,
+      !compact && track && !final && pos>=index('download')?h('ol',{class:'ft-steps'},
+        ...stages.map(([id,cn,en],i)=>{
+          const current=id===phase, done=index(id)<pos;
           return h('li',{class:done?'done':current?(issue?'problem':'current'):'','aria-current':current?'step':null},
-            h('span',{},done?'✓':String(i+1)),tr(cn,en),Number.isFinite(ms)?h('small',{},elapsed(ms)):null);
+            h('span',{},done?h('i',{class:'fa-solid fa-check','aria-label':tr('已完成','Done')}):String(i+1)),tr(cn,en));
         })):null,
-      !compact && !final && stepOffset?h('div',{class:'fw-muted'},tr('阶段计时按本页收到的消息估算，最终以回执为准。','Live times use message arrival. Receipt measurements take precedence.')):null,
-      h('div',{class:'fw-between fw-muted'},
-        Number.isFinite(start) && (!final || end>=start) ? h('span',{},(c?tr('登记后耗时 ','Since registration '):tr('已耗时 ','Elapsed '))+elapsed((end||failed&&track.updated||now)-start)):null,
-        !final && !failed && track?h('span',{},tr('进度变化 ','Progress changed ')+ageText):null,
-        !compact && c && !final?h('span',{},tr('验证截至 ','Verify by ')+new Date(c.verifyUntil).toLocaleTimeString()):null),
-      !compact && !final && lastCheck && !warning?h('div',{class:'fw-muted'},
-        tr('上次核查 ','Last checked ')+new Date(lastCheck).toLocaleTimeString()+tr(' · 暂无回执',' · No receipt yet')):null,
     ].filter(Boolean);
   }
   const body=h('div',{class:'ft-body'},...content());
-  // Update just this view. Do not rebuild the page, move focus or issue network requests.
-  if (!final && !track?.error && typeof body.replaceChildren==='function') {
+  if (final || (compact && track?.error)) return h('div',{class:cls},body);
+  const elapsedText=()=>Number.isFinite(start)?tr('已用 ','Elapsed ')+elapsed((track?.error?track.updated:Date.now())-start):'';
+  const timeRows=()=>{
+    const last=request?.otaChecks?.get(c?.campaignId);
+    const rows=phases.map(([id,cn,en])=>{
+      const active=track?.phase===id && track.phaseAt && !track.error && !track.failure;
+      const ms=active?Date.now()-track.phaseAt:track?.durations?.[id];
+      return Number.isFinite(ms)?[tr(cn,en),elapsed(ms)]:null;
+    });
+    if (track?.updated) rows.push([tr('进度更新','Updated'),new Date(track.updated).toLocaleTimeString()]);
+    if (last && !warning) rows.push([tr('上次核查','Last check'),new Date(last).toLocaleTimeString()]);
+    if (c?.verifyUntil) rows.push([tr('验证截至','Verify by'),new Date(c.verifyUntil).toLocaleTimeString()]);
+    return rows.filter(Boolean).map(([key,value])=>h('div',{},h('span',{},key),h('strong',{},value)));
+  };
+  // Preserve expanded state and focus when the clock changes or MQTT pushes arrive.
+  const timer=h('span',{},elapsedText());
+  const stats=compact?null:h('div',{class:'ft-metrics'},...timeRows());
+  const panel=compact?null:disclosure(tr('计时详情','Live times'),timer,stats,track?.showTimes);
+  if (panel?.addEventListener) panel.addEventListener('toggle',()=>{
+    if (track) track.showTimes=panel.open;
+    if (panel.open) stats.replaceChildren(...timeRows());
+  });
+  if (!track?.error && typeof body.replaceChildren==='function') {
     const tick=()=>{
       if (!body.isConnected) return;
-      if (!document.hidden) body.replaceChildren(...content());
+      if (!document.hidden) {
+        body.replaceChildren(...content());
+        if (panel) {
+          timer.textContent=elapsedText();
+          if (panel.open) stats.replaceChildren(...timeRows());
+        }
+      }
       if (!track?.error && Date.now()<start+1900000) setTimeout(tick,1000);
     };
     setTimeout(tick,1000);
   }
-  return h('div',{class:cls},body);
+  return h('div',{class:cls},body,panel);
 }

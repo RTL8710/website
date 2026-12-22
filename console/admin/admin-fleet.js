@@ -1,4 +1,4 @@
-import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222b';
+import { advance, updateTransfer, transferView } from './fleet-progress.js?v=20261222c';
 import { analyzeOnce, enabled as cloudEnabled } from './fleet-ai.js?v=20261221p';
 import { emptyOps, readOps, saveOps, tickets, finished, ignored, closedAt, change } from './fleet-ops.js?v=20261221n';
 import { ticketPanel, opsPage } from './fleet-ops-view.js?v=20261221n';
@@ -7,7 +7,7 @@ import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 import { policyPanel } from './fleet-policy.js?v=20261221m';
 import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261221n';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261221q';
+import { workspace } from './fleet-workspace.js?v=20261222c';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';
@@ -627,13 +627,24 @@ function reportModal(r, { state, panels, close, approve, requestAI, ai, cloud })
   );
 }
 
-function modalShell(title, body, footer, close, locked = false) {
+function modalShell(title, body, footer, close, locked = false, progress = false) {
+  const keys=ev=>{
+    if (ev.key==='Escape' && !locked) { ev.stopPropagation(); close(); }
+    if (ev.key!=='Tab') return;
+    const buttons=ev.currentTarget.querySelectorAll('button:not(:disabled),summary');
+    const first=buttons[0],last=buttons[buttons.length-1];
+    if (!first) return ev.preventDefault();
+    if (ev.shiftKey && ev.target===first || !ev.shiftKey && ev.target===last) {
+      ev.preventDefault();
+      (ev.shiftKey?last:first).focus();
+    }
+  };
   return h('div', { class: 'modal-mask', onclick: (ev) => { if (!locked && ev.target === ev.currentTarget) close(); } },
-    h('div', { class: 'glass modal', role:'dialog', 'aria-modal':'true', 'aria-label':title, style: { maxWidth: '520px', textAlign: 'left' } },
+    h('div', { class: progress?'glass modal ft-dialog':'glass modal', onkeydown:progress?keys:null, role:'dialog', 'aria-modal':'true', 'aria-label':title, style: { maxWidth: '520px', textAlign: 'left' } },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
         h('h3', { style: { margin: 0 } }, title),
         h('button', {
-          class: 'gbtn icon btn-sm', style: { marginLeft: 'auto' }, title: label('close', '关闭'), onclick: close, disabled:locked,
+          class: 'gbtn icon btn-sm', style: { marginLeft: 'auto' }, title: label('close', '关闭'), 'aria-label':label('close','关闭'), autofocus:progress && !locked, onclick: close, disabled:locked,
         }, '✕'),
       ),
       h('div', { style: { marginTop: '12px' } }, ...body),
@@ -1141,16 +1152,38 @@ export function viewFleet(state, api) {
     const c=track.id && fleet.campaigns.find(x=>x.campaignId===track.id);
     const v=c && fleet.verdicts.find(x=>x.campaignId===track.id);
     const active=c && pending(c) && !v && !track.busy;
-    return modalShell(zh?'测试升级进度':'Test upgrade progress',[
+    const check=async ev=>{
+      const button=ev?.currentTarget;
+      if (button) {
+        button.disabled=true;
+        button.textContent=zh?'核查中…':'Checking…';
+      }
+      const previous=request.otaChecks?.get(track.id);
+      try {
+        watchTests(state,api.render);
+        await request.otaDone;
+      } finally {
+        if (button?.isConnected) {
+          const checked=request.otaChecks?.get(track.id)!==previous;
+          button.textContent=checked?(zh?'暂无回执':'No receipt yet'):(zh?'稍后重试':'Try later');
+          setTimeout(()=>{
+            if (!button.isConnected) return;
+            button.textContent=zh?'核查回执':'Check receipt';
+            button.disabled=false;
+          },1800);
+        }
+      }
+    };
+    return modalShell(v?(zh?'升级结果':'Upgrade result'):(zh?'测试升级':'Test upgrade'),[
       h('div',{class:'fw-between ft-device'},h('strong',{},devName(track.deviceId)),
         h('span',{},(track.from?track.from+' → ':'')+track.version)),
       transferView({track:track.restored?null:track,c,v,zh,warning:request.warning,request,
         detail:testDetail(c,v),detailState:state.fleetModal.detailState}),
     ],[
-      active?btn(zh?'核查回执':'Check receipt',()=>watchTests(state,api.render)):null,
+      active?btn(zh?'核查回执':'Check receipt',check,{'aria-live':'polite'}):null,
       btn(track.busy?(zh?'正在下发…':'Dispatching…'):active?(zh?'后台跟踪':'Track in background'):(zh?'关闭':'Close'),
         closeModal,{class:'gbtn btn-sm primary',disabled:track.busy}),
-    ],closeModal,track.busy);
+    ],closeModal,track.busy,true);
   };
 
   const transfer=(c,v)=>{
@@ -1258,7 +1291,7 @@ export function viewFleet(state, api) {
         h('div', { class: 'faint', style: { marginBottom: '10px', lineHeight: 1.6 } },
           m.standalone ? (getLang().startsWith('zh') ? '独立测试升级 · ' : 'Standalone test · ')+m.version :
           label('fleetDispatchFor', '将修复包 ') + (m.version || '') + label('fleetDispatchFor2', ' 下发到测试机验证（报告 ') + (m.reportId || '') + '）。'),
-        h('div',{class:'faint'},'同时开启 30 分钟 OTA 验证，仅采集升级与崩溃相关日志，回执上传后自动停止。'),
+        h('div',{class:'fw-muted'},zh?'仅采集升级与崩溃日志，收到回执或 30 分钟后停止。':'Upgrade and crash logs only. Stops on receipt or after 30 min.'),
         noDevices
           ? h('div', { style: { color: '#f59e0b', lineHeight: 1.6 } },
             label('fleetNoTestDevice', '请先在「系统设置」里加入测试设备。'))

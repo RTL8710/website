@@ -807,3 +807,25 @@ test('opening a settled test after cloud reconciliation reads only the bound rec
   await click('查看结果');
   assert.equal(reads,1);
 });
+
+test('OTA summary keeps live progress visible and only expands health for issues',()=>{
+  const parts=(n,tag)=>n && typeof n==='object'?
+    [...(n.tag===tag?[n]:[]),...(n.kids||[]).flatMap(k=>parts(k,tag))]:[];
+  const track={phase:'download',progress:47,start:Date.now()-8000,updated:Date.now(),phaseAt:Date.now()-3000};
+  const live=transferView({track,zh:true});
+  assert.match(JSON.stringify(live),/47%/);
+  assert.doesNotMatch(JSON.stringify(live),/阶段计时按|仅显示设备上报的进度|剩余时间按平均速度估算/);
+  assert.equal(parts(live,'details').length,1);
+  assert.equal(parts(live,'li').length,4);
+  assert.equal(parts(live,'li').filter(n=>n.props['aria-current']==='step').length,1);
+  const v={outcome:'confirmed',firmwareVersion:'1.3.5',resultAt:124,at:new Date(127000).toISOString()};
+  const good={indexReady:true,mqtt:true,activeCameras:1,loopEnabled:true,cameras:[{index:0,fps:24,loopOpen:true,stalled:false}]};
+  const paint=health=>transferView({v,zh:true,detail:{ota:{before:good},health}});
+  assert.equal(parts(paint(good),'details').length,2);
+  assert.equal(parts(paint(good),'details').filter(x=>x.props.open).length,0);
+  const risk=parts(paint({...good,indexReady:false}),'details').filter(x=>x.props.open);
+  assert.equal(risk.length,1);
+  assert.match(JSON.stringify(risk),/录像索引/);
+  assert.doesNotMatch(JSON.stringify(paint({})),/全部正常|4 项正常/);
+  assert.equal(parts(transferView({track,zh:true,compact:true}),'details').length,0);
+});

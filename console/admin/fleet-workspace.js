@@ -196,11 +196,10 @@ export function workspace(ctx) {
     const entry = h('div',{class:'fw-item'},
       h('div',{class:'fw-between'},controls(badge(status,tone),h('strong',{},devName(c.deviceId)+' · '+(c.packageVersion||'—'))),
         muted(fmtTime(c.createdAt))),
-      h('div',{class:'fw-track'},muted(tr('任务已登记','Registered')),
+      c.verificationVersion===1 ? ctx.transfer(c,v) : h('div',{class:'fw-track'},muted(tr('任务已登记','Registered')),
         v?.receipt ? muted(tr('已收到回执','Receipt received')) : null,
         muted(v?.summary || (pending && c.verifyUntil ? tr('等待回执，验证截至 ','Waiting for receipt until ')+fmtTime(c.verifyUntil):status))),
-      c.verificationVersion===1 ? ctx.transfer(c,v) : null,
-      v?.firmwareVersion ? muted(tr('实际版本 ','Installed ')+v.firmwareVersion+' · '+tr('启动次数 ','Boots ')+v.bootAttempts) : null,
+      c.verificationVersion!==1 && v?.firmwareVersion ? muted(tr('实际版本 ','Installed ')+v.firmwareVersion+' · '+tr('启动次数 ','Boots ')+v.bootAttempts) : null,
       v?.crashDetected ? badge(tr('检出崩溃信号','Crash detected'),'issue') : null,
       raw({campaign:c,verdict:v}));
     if (ui.target && c.campaignId===ui.target) {
@@ -238,8 +237,8 @@ export function workspace(ctx) {
             c.packageVersion ? raw(c) : null);
         })),
       h('section',{class:'glass fw-panel'},h('h3',{},tr('测试升级','Test upgrades')),
-        tests.length ? muted(tr('管理台自动核查升级回执。固件转正后，原故障仍需观察。','The console automatically checks receipts. Confirmation does not resolve the original fault.'))
-          : muted(tr('暂无测试升级。手动下发候选包后，这里会显示验证进度和结果。','Dispatch a candidate to see verification results here.')),
+        tests.length ? muted(tr('自动核查回执，原故障需另行验证。','The console automatically checks receipts. Confirmation does not resolve the original fault.'))
+          : muted(tr('暂无测试记录','Dispatch a candidate to see verification results here.')),
         tests.length ? pages(tests,ui.tests,api.render,timeline) : null));
   }
   const body = {tasks,ops:()=>ctx.operations(true),tickets:()=>ctx.operations(false),guides:ctx.guides,diag:diagnostics,upgrade:upgrades,settings,
