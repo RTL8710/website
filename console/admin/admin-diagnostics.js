@@ -1,4 +1,4 @@
-import { h } from '../lib/ui.js';
+import { h, firmwareLabel } from '../lib/ui.js?v=20261222d';
 import { COGNITO, S3_BUCKET } from '../config.js';
 import { resolvedCreds } from '../lib/auth.js';
 import { sendCommand } from '../lib/iot-rpc.js?v=20261221q';
@@ -164,7 +164,7 @@ export function diagnostics(state, devices, canAct, isTest) {
       onkeydown:e=>{if(e.key==='Escape') close();}},
       h('section',{class:'glass modal fw-log',role:'dialog','aria-modal':'true','aria-label':t('日志详情','Log details')},
         h('div',{class:'fw-between'},row(stamp,note(labels[batch.reason] || String(batch.reason)),
-          note(String(batch.firmwareVersion||''))),row(download,exit)),tabs,content)));
+          note(firmwareLabel({firmware:batch.firmwareVersion,deviceBuildType:batch.deviceBuildType}))),row(download,exit)),tabs,content)));
     exit.focus({preventScroll:true});
   }
 
@@ -266,7 +266,7 @@ export function diagnostics(state, devices, canAct, isTest) {
     history.hidden = !logs.length;
     const selected = state.devices?.find(d=>(d.uuid || d.deviceUuid || d.id)===id);
     identity.textContent = [selected?.online==null ? '' : selected.online ? t('在线','Online') : t('离线','Offline'),
-      selected?.firmware].filter(Boolean).join(' · ');
+      firmwareLabel(selected, info)].filter(Boolean).join(' · ');
     if (!id) {
       body.append(h('div',{class:'glass fw-empty'},t('选择设备后查看状态、发起诊断或读取日志。','Select a device to check status, diagnose or read logs.')));
       return;

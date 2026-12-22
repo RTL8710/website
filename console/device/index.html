@@ -6957,7 +6957,7 @@ window.__presignThumbUrl = function (raw) {
                                         <div class="dash-hero-sub">
                                             <span x-text="deviceGeneralInformation.deviceModelName || '-'"></span>
                                             <span class="mx-1">·</span><span data-i18n="dash_version">Version</span>
-                                            <span x-text="deviceGeneralInformation.deviceVersion || '-'"></span>
+                                            <span x-text="deviceVersionLabel || '-'"></span>
                                             <span class="mx-1">·</span><span data-i18n="dash_uptime">Uptime</span>
                                             <span x-text="deviceGeneralInformation.deviceUptime || '-'"></span>
                                         </div>
@@ -7021,7 +7021,7 @@ window.__presignThumbUrl = function (raw) {
                                     <div class="card" onclick="dashGo('device-information')"><div class="card-header"><h3 class="card-title"><i class="fa-solid fa-microchip dci"></i><span data-i18n="dash_device">Device</span></h3></div>
                                         <div class="card-body py-2">
                                             <div class="dash-row"><span class="k" data-i18n="dash_model">Model</span><span class="v" x-text="deviceGeneralInformation.deviceModelName||'-'"></span></div>
-                                            <div class="dash-row"><span class="k" data-i18n="dash_version">Version</span><span class="v" x-text="deviceGeneralInformation.deviceVersion||'-'"></span></div>
+                                            <div class="dash-row"><span class="k" data-i18n="dash_version">Version</span><span class="v" x-text="deviceVersionLabel || '-'"></span></div>
                                             <div class="dash-row"><span class="k" data-i18n="dash_uptime">Uptime</span><span class="v" x-text="deviceGeneralInformation.deviceUptime||'-'"></span></div>
                                             <div class="dash-row"><span class="k" data-i18n="dash_datetime">Time</span><span class="v" style="font-size:12px" x-text="(deviceGeneralInformation.deviceDateTime||'-')"></span></div>
                                         </div>
@@ -8169,7 +8169,7 @@ window.__presignThumbUrl = function (raw) {
                                 <p class="log-sub" x-text="deviceInfoParamTab==='ota' ? tIdx('ph_sub_ota') : (deviceInfoParamTab==='peripheral' ? tIdx('ph_sub_peri') : (deviceInfoParamTab==='motor' ? tIdx('ph_sub_motor') : (deviceInfoParamTab==='vpn' ? tIdx('ph_sub_vpn') : tIdx('ph_sub_info'))))"></p>
                                                                 <span class="log-badge">
                                     <i class="fa-solid fa-microchip" aria-hidden="true"></i>
-                                    <span x-text="(deviceGeneralInformation.deviceModelName || '—') + ' · ' + (deviceGeneralInformation.deviceVersion || '—')"></span>
+                                    <span x-text="(deviceGeneralInformation.deviceModelName || '—') + ' · ' + (deviceVersionLabel || '—')"></span>
                                 </span>
                             </div>
                             <div class="log-hero-stats">
@@ -8255,7 +8255,7 @@ window.__presignThumbUrl = function (raw) {
                                     <input
                                             id="deviceVersion"
                                             class="form-control"
-                                            x-model="deviceGeneralInformation.deviceVersion"
+                                            :value="deviceVersionLabel"
                                             readonly
                                     />
 
@@ -14401,6 +14401,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
 
 
+            get deviceVersionLabel() {
+                const {deviceVersion, deviceBuildType} = this.deviceGeneralInformation;
+                return deviceVersion && ['Debug', 'Test', 'Release'].includes(deviceBuildType)
+                    ? deviceVersion + ' · ' + deviceBuildType : (deviceVersion || '');
+            },
             deviceGeneralInformation: {
                 deviceType: 0,
                 deviceModelName: "smartRobot",
@@ -14408,6 +14413,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 deviceName: "robot",
                 deviceDateTime: "2022-03-02T10:36:45.884",
                 deviceVersion: "default",
+                deviceBuildType: "",
                 deviceUptime: ""
             },
 

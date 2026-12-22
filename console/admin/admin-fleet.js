@@ -18,7 +18,7 @@ import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, rec
 import { sendCommand as iotSend } from '../lib/iot-rpc.js?v=20261221q';
 import { h } from '../lib/ui.js';
 import { t, getLang } from './i18n.js';
-import { diagnostics } from './admin-diagnostics.js?v=20261221q';
+import { diagnostics } from './admin-diagnostics.js?v=20261222d';
 
 const INDEX_KEY = 'public/diagnostics/fleet-state/index.json';
 const CAND_PREFIX = 'public/diagnostics/fleet-candidates/';

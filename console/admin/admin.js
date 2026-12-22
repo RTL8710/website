@@ -17,11 +17,11 @@ import {
   listAllLicenseBatches, createLicenseBatch, updateLicenseBatch,
   listDeviceLicensesByBatch, activateDeviceLicense,
   getOpsLogShipAllowlist, saveOpsLogShipAllowlist,
-} from '../lib/graphql.js?v=20261221q';
+} from '../lib/graphql.js?v=20261222d';
 import { putS3Object, presignS3Get, listS3Objects, deleteS3Object, getS3Object } from '../lib/sigv4.js';
 import { signS3MediaUrl, downloadS3Object, s3ObjectKeyFromRaw } from '../lib/s3-media.js';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from '../lib/iot-rpc.js?v=20261221q';
-import { h, mount, loading, emptyState } from '../lib/ui.js';
+import { h, mount, loading, emptyState, firmwareLabel } from '../lib/ui.js?v=20261222d';
 import { payAdmin } from '../lib/pay-admin.js?v=20261209b';
 import { submitAlipayPay } from '../lib/alipay-form.js?v=20261209d';
 import { playCloudClip, destroyDash } from '../lib/kvs-dash.js';
@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, getLang, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222c';
+import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261222d';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
 const AHS_PAY_DEBUG_VER = '20261209e';
@@ -1831,7 +1831,7 @@ function viewDevices() {
   let rows = all.slice();
   if (state.deviceFilter === 'online') rows = rows.filter((d) => d.online);
   if (state.deviceFilter === 'offline') rows = rows.filter((d) => !d.online);
-  rows = rows.filter((d) => matchQ([d.name, d.model, d.uuid, d.id, d.firmware, d.ownerUserId, ownerName(d.ownerUserId)]));
+  rows = rows.filter((d) => matchQ([d.name, d.model, d.uuid, d.id, d.firmware, d.deviceBuildType, d.ownerUserId, ownerName(d.ownerUserId)]));
   const dir = state.deviceSortDir === 'asc' ? 1 : -1;
   rows = rows.slice().sort((a, b) => {
     if (state.deviceSort === 'online') {
@@ -1884,7 +1884,7 @@ function viewDevices() {
               h('div', { class: 'logs-card-meta' },
                 statusTag(!!d.online),
                 d.model ? h('span', { class: 'logs-chip' }, d.model) : null,
-                d.firmware ? h('span', { class: 'logs-chip mute' }, 'v' + d.firmware) : null,
+                d.firmware ? h('span', { class: 'logs-chip mute' }, 'v' + firmwareLabel(d).replace(/^v/i, '')) : null,
                 h('span', { class: 'logs-chip mute' }, t('colOwner') + ' ' + ownerName(d.ownerUserId)),
                 h('span', { class: 'logs-chip mute' }, t('colBinds') + ' ' + binds.length),
                 d.uuid
@@ -2559,7 +2559,9 @@ function renderEdit() {
         const info = Object.assign({}, e._rawInfo || {});
         info.deviceName = (e.values.name || '').trim();
         info.deviceModelName = (e.values.model || '').trim();
-        info.deviceVersion = (e.values.firmware || '').trim();
+        const firmware = (e.values.firmware || '').trim();
+        if (firmware !== info.deviceVersion) delete info.deviceBuildType;
+        info.deviceVersion = firmware;
         info.deviceUuid = (e.values.uuid || '').trim();
         await updateDeviceAdmin({
           id: e.id,
@@ -2602,7 +2604,7 @@ function askUpgradeLatest(dev) {
   if (!dev.uuid) { toast('设备缺少 deviceUuid', 'err'); return; }
   state.confirm = {
     title: t('confirmUpgrade'),
-    body: `设备：${dev.name || dev.id}\n当前版本：${dev.firmware || '?'}\n目标：${pkg.upgradeDeviceType} v${pkg.upgradeDeviceVersion}（${pkg.upgradeDevicePartion || 'system'}）\n说明：${pkg.upgradeDescribe || '—'}\n\n设备需在线。确认后立即经 AWS IoT 下发。`,
+    body: `设备：${dev.name || dev.id}\n当前版本：${firmwareLabel(dev) || '?'}\n目标：${pkg.upgradeDeviceType} v${pkg.upgradeDeviceVersion}（${pkg.upgradeDevicePartion || 'system'}）\n说明：${pkg.upgradeDescribe || '—'}\n\n设备需在线。确认后立即经 AWS IoT 下发。`,
     okText: t('confirmUpgradeOk'),
     onOk: async () => {
       state.confirm = null;
@@ -3278,11 +3280,11 @@ function viewOta() {
     const devSel = otaSelect(
       'device',
       t('otaPickDevice').replace('{online}', String(onlineDevs.length)).replace('{ready}', String(onlineReady.length)),
-      pickedDev ? ((pickedDev.online ? '● ' : '○ ') + (pickedDev.name || shortId(pickedDev.id)) + ' · v' + (pickedDev.firmware || '?')) : '',
+      pickedDev ? ((pickedDev.online ? '● ' : '○ ') + (pickedDev.name || shortId(pickedDev.id)) + ' · v' + (firmwareLabel(pickedDev) || '?')) : '',
       devices.slice().sort((a, b) => (b.online | 0) - (a.online | 0)).map((d) => ({
         value: d.id,
         title: (d.name || shortId(d.id)) + (d.uuid ? '' : ' ·缺UUID'),
-        sub: 'v' + (d.firmware || '?') + (d.model ? ' · ' + d.model : '') + (d.online ? '' : ' · offline'),
+        sub: 'v' + (firmwareLabel(d) || '?') + (d.model ? ' · ' + d.model : '') + (d.online ? '' : ' · offline'),
         search: [d.name, d.id, d.uuid, d.firmware, d.model].join(' '),
         on: d.id === ug.deviceId,
         offline: !d.online,

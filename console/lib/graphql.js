@@ -174,6 +174,7 @@ function normalizeDevice(d) {
     name: info.deviceName || info.deviceModelName || d.id,
     model: info.deviceModelName || '',
     firmware: info.deviceVersion || '',
+    deviceBuildType: info.deviceBuildType || '',
     uuid: info.deviceUuid || '',
     deviceType: info.deviceType,
     remoteAccess: ra,

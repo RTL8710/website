@@ -1,4 +1,13 @@
 // 轻量 DOM 帮助 + glass 组件渲染
+// Keep OTA comparisons on the original numeric version. A live response
+// owns both fields, even when an older device omits its build type.
+export function firmwareLabel(device, live) {
+  const version = live?.deviceVersion || device?.firmware || '';
+  const kind = live ? live.deviceBuildType : device?.deviceBuildType;
+  return version && ['Debug', 'Test', 'Release'].includes(kind)
+    ? version + ' · ' + kind : String(version);
+}
+
 export function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -64,7 +73,7 @@ export function deviceCard(dev, onOpen, opts = {}) {
   }
   const metas = [];
   if (dev.model) metas.push(h('span', { class: 'meta' }, dev.model));
-  if (dev.firmware) metas.push(h('span', { class: 'meta' }, 'v' + String(dev.firmware).replace(/^v/i, '')));
+  if (dev.firmware) metas.push(h('span', { class: 'meta' }, 'v' + firmwareLabel(dev).replace(/^v/i, '')));
   const deviceId = dev.uuid || dev.id || '';
   const rechargeHref = '../h5/plans.html?device=' + encodeURIComponent(deviceId);
   return h('article', {

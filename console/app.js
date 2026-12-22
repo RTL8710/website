@@ -1,13 +1,13 @@
 // 控制台入口:路由 + 登录门禁 + 视图
 import { COGNITO, IOT_ENDPOINT, S3_BUCKET, APPSYNC, REGIONS, REGION_ORDER, getRegion, setRegion } from './config.js?v=20261202a';
 import { signIn, restoreSession, signOut, resolvedCreds, warmupAuth } from './lib/auth.js?v=20261202a';
-import { fetchMyDevices, fetchCloudRecordsPage } from './lib/graphql.js?v=20261202a';
+import { fetchMyDevices, fetchCloudRecordsPage } from './lib/graphql.js?v=20261222d';
 import { getHlsUrl, playHls, destroyHls } from './lib/kvs-hls.js?v=20261202a';
 import { downloadCloudClip, clipErrorMessage } from './lib/kvs-clip.js?v=20261202a';
 import { sendCommand as iotSend, disconnect as iotDisconnect } from './lib/iot-rpc.js?v=20261202a';
 import { presignS3Get } from './lib/sigv4.js?v=20261202a';
 import { signS3MediaUrl } from './lib/s3-media.js?v=20261202a';
-import { h, mount, icon, deviceCard, statusChip, loading, emptyState } from './lib/ui.js?v=20261202a';
+import { h, mount, icon, firmwareLabel, deviceCard, statusChip, loading, emptyState } from './lib/ui.js?v=20261222d';
 
 const app = document.getElementById('app');
 const state = { session: null, devices: null, current: null, deviceFilter: 'all', enteringId: null, enterError: null };
@@ -386,7 +386,7 @@ async function viewDevices() {
     // 2) 后台拉最新列表(只等这一个 GraphQL),到了就渲染;不再等凭证/封面
     const list = await fetchMyDevices(state.session.userRow.id);
     state.devices = list;
-    try { localStorage.setItem(DEVCACHE_KEY(), JSON.stringify(list.map((d) => ({ id: d.id, uuid: d.uuid, name: d.name, model: d.model, firmware: d.firmware, online: d.online, connectStatus: d.connectStatus, picture: d._pictureRaw || (d.raw && d.raw.devicePicture) || '', ownerUserId: d.ownerUserId })))); } catch (e) {}
+    try { localStorage.setItem(DEVCACHE_KEY(), JSON.stringify(list.map((d) => ({ id: d.id, uuid: d.uuid, name: d.name, model: d.model, firmware: d.firmware, deviceBuildType: d.deviceBuildType, online: d.online, connectStatus: d.connectStatus, picture: d._pictureRaw || (d.raw && d.raw.devicePicture) || '', ownerUserId: d.ownerUserId })))); } catch (e) {}
     if (location.hash === '#/devices') renderDeviceGrid(list);
     // 3) 封面后台解析(凭证 + 预签名),到了重渲染;完全不阻塞列表显示
     if (list.some((d) => !d._picSigned)) {
@@ -398,7 +398,7 @@ async function viewDevices() {
           try { const p = await resolveDeviceCover(d, creds); if (p) { d.picture = p; changed = true; } } catch (e) {}
           d._picSigned = true;
         }));
-        if (changed && location.hash === '#/devices') { renderDeviceGrid(list); try { localStorage.setItem(DEVCACHE_KEY(), JSON.stringify(list.map((d) => ({ id: d.id, uuid: d.uuid, name: d.name, model: d.model, firmware: d.firmware, online: d.online, connectStatus: d.connectStatus, picture: d._pictureRaw || (d.raw && d.raw.devicePicture) || '', ownerUserId: d.ownerUserId })))); } catch (e) {} }
+        if (changed && location.hash === '#/devices') { renderDeviceGrid(list); try { localStorage.setItem(DEVCACHE_KEY(), JSON.stringify(list.map((d) => ({ id: d.id, uuid: d.uuid, name: d.name, model: d.model, firmware: d.firmware, deviceBuildType: d.deviceBuildType, online: d.online, connectStatus: d.connectStatus, picture: d._pictureRaw || (d.raw && d.raw.devicePicture) || '', ownerUserId: d.ownerUserId })))); } catch (e) {} }
       }).catch(() => {});
     }
   } catch (e) {
@@ -436,7 +436,7 @@ function viewDevice(id) {
     h('h1', { class: 'title' }, dev.name),
     statusChip(dev.online === 1),
     dev.model ? h('span', { class: 'meta' }, dev.model) : null,
-    dev.firmware ? h('span', { class: 'meta' }, 'v' + dev.firmware) : null,
+    dev.firmware ? h('span', { class: 'meta' }, 'v' + firmwareLabel(dev).replace(/^v/i, '')) : null,
   );
   shell(header, tabBar, panel);
   renderTabs(); renderPanel();
