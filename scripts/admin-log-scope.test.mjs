@@ -16,3 +16,16 @@ test('support log listing and deletion exclude firmware, telemetry, state and ma
   assert.deepEqual(Array.from(state.diagLogs,x=>x.key),good.map(k=>prefix+k));
   for(const k of bad) await assert.rejects(env.deleteOneDiagLog({key:prefix+k},{}),/support log/);
 });
+
+test('manual report on a later fleet page appears once as a read-only device log',async()=>{
+  const key=prefix+'fleet-logs/robot-1/2026-12-23T08-05-36Z-manual-ticket-e89059fce40ad639.json.gz';
+  const state={},env={state,COGNITO:{region:'r'},S3_BUCKET:'b',resolvedCreds:async()=>({accessKeyId:'test'}),
+    listS3Objects:async(_,q)=>q.prefix===prefix?{items:[{key}]}:
+      q.continuationToken?{items:[{key}]}:{items:[],nextToken:'next'}};
+  runInNewContext(scope+deletion,env);
+  await env.loadDiagLogs();
+  assert.equal(state.diagLogs.length,1);
+  assert.equal(state.diagLogs[0].source,'device');
+  assert.equal(state.diagLogs[0].deviceId,'robot-1');
+  await assert.rejects(env.deleteOneDiagLog({key},{}),/support log/);
+});

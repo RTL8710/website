@@ -203,7 +203,7 @@ function hydrateAdminSnap() {
     if (s.packages) state.packages = s.packages;
     if (s.records) state.records = s.records;
     if (s.recordsMeta) state.recordsMeta = s.recordsMeta;
-    if (Array.isArray(s.diagLogs)) state.diagLogs = s.diagLogs.filter(row=>isSupportLog(row?.key));
+    if (Array.isArray(s.diagLogs)) state.diagLogs = s.diagLogs.filter(row=>isListedLog(row?.key));
     if (s.diagLogsMeta) state.diagLogsMeta = s.diagLogsMeta;
     state.dataRegion = getRegion();
     return true;
@@ -3045,7 +3045,7 @@ function otaPkgCard(pkg, ug, isApp, latestIds) {
       render();
     },
   },
-    check,
+    isSupportLog(r.key) ? check : null,
     h('div', { class: 'logs-card-mark' }, fa(otaPkgIcon(pkg.upgradeDeviceType))),
     h('div', { class: 'logs-card-body' },
       h('div', { class: 'logs-card-code', style: { cursor: 'default' } },
@@ -3700,7 +3700,17 @@ function isSupportLog(key) {
   return parts.length===3 && !parts[0].startsWith('fleet-');
 }
 
+function manualLogParts(key) {
+  return /^public\/diagnostics\/fleet-logs\/([\w-]{1,128})\/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ-manual-[\w-]+-([a-f0-9]{16})\.json\.gz)$/.exec(key);
+}
+
+function isListedLog(key) {
+  return isSupportLog(key) || !!manualLogParts(key);
+}
+
 function parseDiagKey(key) {
+  const manual = manualLogParts(key);
+  if (manual) return {source:'device', deviceId:manual[1], fileName:manual[2], code:'MANUAL-' + manual[3]};
   // New:
   //   public/diagnostics/app/{userId}/{code}/{file}
   //   public/diagnostics/device/{kind}/{deviceId}/{userId}/{code}/{file}
@@ -3785,6 +3795,20 @@ async function loadDiagLogs(opts) {
       const meta = parseDiagKey(it.key);
       return Object.assign({}, it, meta);
     });
+  if (!append) {
+    let cursor;
+    const seen = new Set();
+    do {
+      const page = await listS3Objects(creds, {bucket:S3_BUCKET, region:COGNITO.region,
+        prefix:DIAG_PREFIX + 'fleet-logs/', continuationToken:cursor, maxKeys:1000});
+      for (const item of page.items || []) {
+        if (manualLogParts(item.key)) mapped.push({...item, ...parseDiagKey(item.key)});
+      }
+      cursor = page.nextToken;
+      if (cursor && seen.has(cursor)) throw new Error('Repeated S3 continuation token');
+      seen.add(cursor);
+    } while (cursor);
+  }
   state.diagLogs = append ? (state.diagLogs || []).concat(mapped) : mapped;
   state.diagLogsMeta = { nextToken: res.nextToken || '', truncated: !!res.truncated };
 }
@@ -3988,7 +4012,7 @@ async function unzipDiagPack(buf) {
 }
 
 async function openDiagLogView(item) {
-  if (!isSupportLog(item?.key)) throw Error('Invalid support log path');
+  if (!isListedLog(item?.key)) throw Error('Invalid support log path');
   const key = item && item.key;
   if (!key) return;
   const cached = DIAG_ZIP_CACHE.get(key);
@@ -4195,7 +4219,7 @@ function saveBlobAs(buf, name) {
 }
 
 async function downloadDiagLog(item) {
-  if (!isSupportLog(item?.key)) throw Error('Invalid support log path');
+  if (!isListedLog(item?.key)) throw Error('Invalid support log path');
   try {
     const creds = await resolvedCreds();
     const buf = await getS3Object(creds, { bucket: S3_BUCKET, region: COGNITO.region, key: item.key });
@@ -4446,7 +4470,7 @@ function logsPackCard(r) {
     class: 'glass logs-card' + (isDev ? ' is-device' : '') + (checked ? ' is-checked' : ''),
     onclick: () => openDiagLogView(r),
   },
-    check,
+    isSupportLog(r.key) ? check : null,
     h('div', { class: 'logs-card-mark' }, fa(logsKindIcon(r))),
     h('div', { class: 'logs-card-body' },
       h('button', {
@@ -4474,7 +4498,7 @@ function logsPackCard(r) {
       h('div', { class: 'row-actions', onclick: (e) => e.stopPropagation() },
         h('button', { class: 'gbtn primary btn-sm', onclick: () => openDiagLogView(r) }, t('viewLog')),
         h('button', { class: 'gbtn icon btn-sm', title: t('download'), 'aria-label': t('download'), onclick: () => downloadDiagLog(r) }, fa('fa-download')),
-        h('button', { class: 'gbtn icon btn-sm danger', title: t('delete'), 'aria-label': t('delete'), onclick: () => askDeleteDiagLog(r) }, fa('fa-trash')),
+        isSupportLog(r.key) ? h('button', { class: 'gbtn icon btn-sm danger', title: t('delete'), 'aria-label': t('delete'), onclick: () => askDeleteDiagLog(r) }, fa('fa-trash')) : null,
       ),
     ),
   );
@@ -4517,7 +4541,7 @@ function viewLogs() {
           )),
         ));
 
-  const visibleKeys = rows.slice(0, 500).map((r) => r.key).filter(Boolean);
+  const visibleKeys = rows.slice(0, 500).map((r) => r.key).filter(isSupportLog);
   const selN = logsSelectedCount();
   const allVisibleChecked = visibleKeys.length > 0 && visibleKeys.every((k) => state.logsSelected && state.logsSelected[k]);
   const batchBar = h('div', { class: 'ota-batch' },
