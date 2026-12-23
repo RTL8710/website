@@ -16,7 +16,7 @@ import { putS3Object, presignS3Get, getS3Object, listS3Objects } from '../lib/si
 import { filenameVersion, packageManifest, packageBuildType, buildBadge } from './fleet-package.js?v=20261222f';
 import { dispatchTest, checkReceipt, readTestDetail, pending, recordVerdict, reconcileReceipts } from './fleet-ota.js?v=20261222f';
 import { sendCommand as iotSend } from '../lib/iot-rpc.js?v=20261221q';
-import { h } from '../lib/ui.js';
+import { h, loading } from '../lib/ui.js?v=20261222d';
 import { t, getLang } from './i18n.js';
 import { diagnostics } from './admin-diagnostics.js?v=20261222d';
 
@@ -721,11 +721,11 @@ export function viewFleet(state, api) {
       network: zh ? '运维状态读取失败，请检查网络后重试。' : 'Could not load the fleet index. Check your connection.',
     };
     return h('div',{class:'logs-page fleet-page'},
-      h('div',{class:'glass logs-hero',role:reason?'alert':'status'},
+      h('div',{class:'glass logs-hero',role:reason?'alert':undefined},
         h('div',{},h('h1',{},zh?'智能运维':'Device operations'),
-          h('div',{class:'logs-hero-sub'},reason ? messages[reason] :
-            (zh?'正在读取运维状态并核对诊断权限…':'Loading fleet data and checking access…'))),
-        reason ? btn(zh?'重新加载':'Retry',api.reload) : null));
+          reason ? h('div',{class:'logs-hero-sub'},messages[reason]) : null),
+        reason ? btn(zh?'重新加载':'Retry',api.reload) : null),
+      reason ? null : loading('…'));
   }
   const actor = actorOf(state);
   const canAct = !state.fleetRequest.stale && personCanAct(fleet, actor);

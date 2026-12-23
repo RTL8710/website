@@ -9,7 +9,7 @@ const mocks = {
   '../lib/auth.js': "export const currentIdToken=()=>null, resolvedCreds=async()=>({accessKeyId:'mock'})",
   '../lib/sigv4.js': 'export const getS3Object=(_,o)=>o.key.endsWith("/operations.json")?(globalThis.readOpsFixture?.(o)??Promise.reject(Error("S3 GET 404: NoSuchKey"))):globalThis.readIndex(o), listS3Objects=(_,o)=>o.prefix?.endsWith("/operations.json")?{items:globalThis.readOpsFixture?[{key:o.prefix}]:[]}:globalThis.listTest(o), putS3Object=(_,o)=>globalThis.writeIndex(o), presignS3Get=(_,url)=>url+"?X-Amz-Signature=mock"',
   '../lib/iot-rpc.js': 'export const sendCommand=(...args)=>globalThis.testCommand(...args)',
-  '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}})',
+  '../lib/ui.js': 'export const h=(tag,props,...kids)=>({tag,props,kids,style:props?.style,setAttribute(k,v){props[k]=v}}); export const loading=text=>h("div",{class:"ahs-load"},text)',
   './i18n.js': "export const getLang=()=> 'zh', t=k=>k",
   './admin-diagnostics.js': "export const diagnostics=(_state,_devices,allowed)=>allowed?'ALLOWED':'DENIED'",
 };
@@ -40,7 +40,7 @@ test('no permissions verdict or empty success until the index has loaded',async(
   globalThis.readIndex=()=>pending.promise;
   assert.doesNotMatch(render(state),/DENIED|ALLOWED|一切正常/);
   const loading=loadFleetState(state);
-  assert.match(render(state),/正在读取/);
+  assert.match(render(state),/ahs-load/);
   assert.doesNotMatch(render(state),/DENIED|ALLOWED|一切正常/);
   pending.resolve(index());
   await loading;
@@ -61,6 +61,7 @@ test('storage, credentials, network and corrupt data show distinct retry states,
     await loadFleetState(state);
     const view=render(state);
     assert.match(view,msg);
+    assert.doesNotMatch(view,/ahs-load/);
     assert.match(view,/重新加载/);
     assert.doesNotMatch(view,/ALLOWED|DENIED|一切正常/);
     globalThis.readIndex=async()=>index();
