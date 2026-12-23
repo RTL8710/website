@@ -29,7 +29,7 @@ import { downloadCloudClip, clipErrorMessage } from '../lib/kvs-clip.js';
 import {
   t, getLang, applyTheme, applyLang, setLangChangeHandler, switcherBar, regionSwitcher, tabDefs, regionLabel, getTheme,
 } from './i18n.js';
-import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261223a';
+import { loadFleetState, viewFleet, watchTests, applyFleetOtaPush } from './admin-fleet.js?v=20261223b';
 import { inspectOta, buildBadge, uploadKey, storedBuildType, releaseUploadAllowed, officialPackage, verifyRelease } from './fleet-package.js?v=20261222f';
 
 /** 支付调试包版本：Console 应出现本行；若没有说明浏览器仍在用旧缓存。 */
@@ -240,6 +240,7 @@ function clearAdminDataCache() {
       stats: null, orders: null, total: 0, fourG: null, selected: '', detail: null, offset: 0, err: '',
     });
   }
+  state.logsAppUser = '';
   // keep logsSource
   state.q = '';
   state.deviceFilter = 'all';
@@ -716,6 +717,7 @@ function shell(body) {
 }
 
 function goTab(id) {
+  if (id !== 'fleet') state.openLogDiagnostics = false;
   state.tab = id;
   state.q = '';
   state._searchKeep = null;
@@ -2733,7 +2735,9 @@ async function openDevice(dev) {
     sessionStorage.setItem('dv_return', ADMIN_PUBLIC_URL || '../../admin/');
     state.enteringDevice = null;
     render();
-    location.href = '../device/index.html?deviceId=' + encodeURIComponent(uuid);
+    const url = new URL('device/index.html', CONSOLE_PUBLIC_URL);
+    url.searchParams.set('deviceId', uuid);
+    location.href = url.href;
   } catch (e) {
     state.enteringDevice = null;
     render();
@@ -4482,6 +4486,7 @@ function viewLogs() {
   const appRows = all.filter((r) => (r.source || 'app') === 'app');
   const devRows = all.filter((r) => (r.source || 'app') === 'device');
   let rows = (src === 'device' ? devRows : appRows).slice();
+  if (src === 'app' && state.logsAppUser) rows = rows.filter(r => r.userId === state.logsAppUser);
   rows = rows.filter((r) => matchQ([r.supportCode, r.code, r.userId, userLabel(r.userId, r.userName), r.deviceId, r.fileName, r.deviceKind, r.key]));
   rows.sort((a, b) => (Date.parse(b.lastModified || '') || 0) - (Date.parse(a.lastModified || '') || 0));
   const meta = state.diagLogsMeta || {};
@@ -4552,6 +4557,15 @@ function viewLogs() {
       ),
     ),
     h('div', { class: 'glass logs-dock' },
+      src === 'device' ? h('button', {class:'gbtn btn-sm', onclick:() => {
+        state.openLogDiagnostics = true;
+        goTab('fleet');
+      }}, fa('fa-stethoscope'), ' ' + (getLang().startsWith('zh') ? '选择设备并点名上报' : 'Request device logs')) :
+      h('select', {'aria-label':t('logsTabApp'), onchange:e => {
+        state.logsAppUser = e.target.value; state.logsSelected = {}; render();
+      }}, h('option',{value:'',selected:!state.logsAppUser}, getLang().startsWith('zh') ? '全部 App 用户' : 'All app users'),
+        ...Array.from(new Map(appRows.filter(r=>r.userId).map(r=>[r.userId,userLabel(r.userId,r.userName)||r.userId])))
+          .sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>h('option',{value:id,selected:id===state.logsAppUser},name))),
       logsSearchBox(), batchBar,
       h('button', { class: 'gbtn btn-sm', onclick: async () => {
         state.diagLogs = null; state.diagLogsMeta = null; state.logsSelected = {}; render();

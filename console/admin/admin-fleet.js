@@ -7,7 +7,7 @@ import { guidePanel, knowledgeBase } from './fleet-guides.js?v=20261221m';
 import { policyPanel } from './fleet-policy.js?v=20261221m';
 import { intake, policy, selectRows, prefix, deviceOf } from './fleet-intake.js?v=20261222g';
 import { readLog } from './diagnostic-log.js?v=20261221f';
-import { workspace } from './fleet-workspace.js?v=20261222g';
+import { workspace } from './fleet-workspace.js?v=20261223b';
 import {
   COGNITO, S3_BUCKET,
 } from '../config.js';

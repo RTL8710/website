@@ -59,6 +59,7 @@ export function workspace(ctx) {
   const {state,fleet,api,canAct,groups,otherActive,stageMap,primaryFinding,devName,fmtTime,
     openReport,openUpload,openDispatch,manageReady,approveGroup,rejectReports,approve,settings,diagnostics} = ctx;
   const ui = state.fleetUI ||= {tab:'tasks',filter:'all',history:'reports',expanded:new Set(),tasks:{},packages:{},tests:{}};
+  if (state.openLogDiagnostics) { ui.tab = 'diag'; state.openLogDiagnostics = false; }
   const types = taskTypes();
   const titles = new Map(ctx.codeOptions.map(o=>[o.value,o.title]));
   const title = code => titles.get(code) || (code ? tr('设备故障','Device fault') : tr('设备报告','Device report'));
